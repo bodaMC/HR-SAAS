@@ -30,6 +30,10 @@ final class AuditVisibility
         'org.position.created', 'org.position.updated', 'org.position.archived', 'org.position.restored', 'org.position.removed', 'org.position.reparented',
         'org.assignment.created', 'org.assignment.ended', 'org.assignment.expired', 'org.assignment.placement_set',
         'org.assignment.voided', 'org.assignment.reinstated', 'org.assignment.replaced',
+        'project.created', 'project.updated', 'project.transitioned', 'project.reopened', 'project.removed',
+        'project.assignment.created', 'project.assignment.updated', 'project.assignment.ended', 'project.assignment.cancelled', 'project.assignment.voided', 'project.assignment.replaced', 'project.assignment.corrected',
+        'project.subproject.created', 'project.subproject.removed', 'project.phase.removed', 'project.template.removed', 'project.subproject.updated', 'project.subproject.status_changed', 'project.phase.created', 'project.phase.updated', 'project.phase.status_changed',
+        'project.role.created', 'project.role.updated', 'project.template.created', 'project.template.updated', 'project.template.applied',
     ];
 
     public static function for(string $action): string

@@ -2,32 +2,21 @@
 
 namespace App\Http\Requests\Api\V1\Projects;
 
-use App\Tenancy\TenantContext;
+use App\Rbac\PermissionResolver;
 use Illuminate\Foundation\Http\FormRequest;
-use Illuminate\Validation\Rule;
 
+/** Legacy endpoint: authorization only. The body is not processed; the endpoint answers 409 with a pointer to the effective-dated API. */
 class AssignProjectEmployeesRequest extends FormRequest
 {
     public function authorize(): bool
     {
-        return true;
+        $u = $this->user();
+
+        return PermissionResolver::has($u, 'projects.members.manage.any') || PermissionResolver::has($u, 'projects.members.manage.managed') || PermissionResolver::has($u, 'projects.members.manage.department');
     }
 
     public function rules(): array
     {
-        $tenantId = app(TenantContext::class)->id();
-
-        return [
-            'assignments' => ['required', 'array', 'min:1'],
-            'assignments.*.employee_id' => [
-                'required',
-                'integer',
-                Rule::exists('employees', 'id')
-                    ->where('company_id', $tenantId)
-                    ->whereNull('deleted_at'),
-            ],
-            'assignments.*.is_project_engineer' => ['nullable', 'boolean'],
-            'assignments.*.assigned_at' => ['nullable', 'date'],
-        ];
+        return [];
     }
 }

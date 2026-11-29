@@ -17,14 +17,21 @@ class Project extends Model
     protected $fillable = [
         'name',
         'code',
+        'description',
+        'start_date',
+        'expected_end_date',
         'project_engineer_id',
         'is_active',
+        'name_ar', 'client', 'project_type', 'location', 'actual_end_date', 'status', 'notes',
     ];
 
     protected function casts(): array
     {
         return [
             'is_active' => 'boolean',
+            'start_date' => 'date',
+            'expected_end_date' => 'date',
+            'actual_end_date' => 'date',
         ];
     }
 

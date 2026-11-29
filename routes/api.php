@@ -20,6 +20,8 @@ use App\Http\Controllers\Api\V1\OrganizationController;
 use App\Http\Controllers\Api\V1\PermissionRequestController;
 use App\Http\Controllers\Api\V1\ProfileController;
 use App\Http\Controllers\Api\V1\ProjectController;
+use App\Http\Controllers\Api\V1\ProjectStaffingController;
+use App\Http\Controllers\Api\V1\ProjectStructureController;
 use App\Http\Controllers\Api\V1\SuperAdminController;
 use Illuminate\Support\Facades\Route;
 
@@ -112,8 +114,48 @@ Route::prefix('v1')->group(function () {
         Route::delete('holidays/{holiday}', [CompanyHolidayController::class, 'destroy']);
 
         // Phase 8 — Projects
-        Route::apiResource('projects', ProjectController::class);
-        Route::post('projects/{project}/assign-employees', [ProjectController::class, 'assignEmployees']);
+        Route::get('projects', [ProjectController::class, 'index']);
+        Route::post('projects', [ProjectController::class, 'store']);
+        Route::prefix('projects/{project}')->whereNumber(['project', 'assignment', 'sub', 'phase'])->group(function () {
+            Route::get('/', [ProjectController::class, 'show']);
+            Route::match(['put', 'patch'], '/', [ProjectController::class, 'update']);
+            Route::delete('/', [ProjectController::class, 'destroy']);
+            Route::post('assign-employees', [ProjectController::class, 'assignEmployees']);
+            Route::post('transitions/preview', [ProjectController::class, 'transitionPreview']);
+            Route::post('transitions/confirm', [ProjectController::class, 'transitionConfirm']);
+            Route::post('removal/preview', [ProjectController::class, 'removalPreview']);
+            Route::post('removal/confirm', [ProjectController::class, 'destroy']);
+            Route::get('team', [ProjectStaffingController::class, 'team']);
+            Route::get('management', [ProjectStaffingController::class, 'management']);
+            Route::get('matrix', [ProjectStaffingController::class, 'matrix']);
+            Route::get('structure', [ProjectStaffingController::class, 'structure']);
+            Route::get('history', [ProjectStaffingController::class, 'history']);
+            Route::get('eligible-employees', [ProjectStaffingController::class, 'eligible']);
+            Route::post('assignments', [ProjectStaffingController::class, 'assign']);
+            Route::post('assignments/{assignment}/end', [ProjectStaffingController::class, 'end']);
+            Route::match(['put', 'patch'], 'assignments/{assignment}', [ProjectStaffingController::class, 'note']);
+            Route::post('assignments/{assignment}/correct', [ProjectStaffingController::class, 'correct']);
+            Route::post('assignments/{assignment}/void', [ProjectStaffingController::class, 'voidIt']);
+            Route::post('assignments/{assignment}/replace', [ProjectStaffingController::class, 'replace']);
+            Route::post('scopes/{kind}/{scope}/transitions/preview', [ProjectStructureController::class, 'scopePreview'])->whereIn('kind', ['subproject', 'phase'])->whereNumber('scope');
+            Route::post('scopes/{kind}/{scope}/transitions/confirm', [ProjectStructureController::class, 'scopeConfirm'])->whereIn('kind', ['subproject', 'phase'])->whereNumber('scope');
+            Route::post('subprojects', [ProjectStructureController::class, 'createSubproject']);
+            Route::match(['put', 'patch'], 'subprojects/{sub}', [ProjectStructureController::class, 'updateSubproject']);
+            Route::delete('subprojects/{sub}', [ProjectStructureController::class, 'removeSubproject']);
+            Route::post('phases', [ProjectStructureController::class, 'createPhase']);
+            Route::match(['put', 'patch'], 'phases/{phase}', [ProjectStructureController::class, 'updatePhase']);
+            Route::delete('phases/{phase}', [ProjectStructureController::class, 'removePhase']);
+            Route::post('apply-template', [ProjectStructureController::class, 'applyTemplate']);
+        });
+        Route::get('me/projects', [ProjectStaffingController::class, 'mine']);
+        Route::get('employees/{employee}/projects', [ProjectStaffingController::class, 'employeeProjects'])->whereNumber('employee');
+        Route::get('employees/{employee}/project-impact', [ProjectStaffingController::class, 'employeeImpact'])->whereNumber('employee');
+        Route::get('project-roles', [ProjectStructureController::class, 'roles']);
+        Route::post('project-roles', [ProjectStructureController::class, 'saveRole']);
+        Route::match(['put', 'patch'], 'project-roles/{role}', [ProjectStructureController::class, 'saveRole'])->whereNumber('role');
+        Route::get('project-phase-templates', [ProjectStructureController::class, 'templates']);
+        Route::post('project-phase-templates', [ProjectStructureController::class, 'saveTemplate']);
+        Route::match(['put', 'patch'], 'project-phase-templates/{template}', [ProjectStructureController::class, 'saveTemplate'])->whereNumber('template');
 
         // Phase 8 — Leave Types
         Route::apiResource('leave-types', LeaveTypeController::class)->except(['destroy']);

@@ -16,6 +16,7 @@ use Illuminate\Routing\Middleware\SubstituteBindings;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Routing\Middleware\ThrottleRequestsWithRedis;
 use Illuminate\Session\Middleware\StartSession;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\Middleware\ShareErrorsFromSession;
 use Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful;
 
@@ -67,6 +68,31 @@ return Application::configure(basePath: dirname(__DIR__))
             }
 
             return null;
+        });
+
+        // Project API validation: add the stable lang keys behind the localized messages so the web layer can show exact, translated text without passing backend text through.
+        $exceptions->render(function (ValidationException $e, Request $request) {
+            if (! $request->is('api/v1/projects', 'api/v1/projects/*', 'api/v1/project-roles', 'api/v1/project-roles/*', 'api/v1/project-phase-templates', 'api/v1/project-phase-templates/*')) {
+                return null;
+            }
+            $known = [];
+            foreach (['en', 'ar'] as $l) {
+                foreach ((array) trans('projects', [], $l) as $k => $v) {
+                    if (is_string($v)) {
+                        $known[$v] = $k;
+                    }
+                }
+            }
+            $codes = [];
+            foreach ($e->errors() as $field => $messages) {
+                foreach ($messages as $m) {
+                    if (isset($known[$m])) {
+                        $codes[$field][] = $known[$m];
+                    }
+                }
+            }
+
+            return response()->json(['message' => $e->getMessage(), 'errors' => $e->errors(), 'codes' => $codes], 422);
         });
 
         $exceptions->shouldRenderJsonWhen(

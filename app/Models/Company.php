@@ -2,12 +2,14 @@
 
 namespace App\Models;
 
+use App\Projects\ProjectStructureService;
 use Database\Factories\CompanyFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 class Company extends Model
@@ -43,6 +45,12 @@ class Company extends Model
         static::creating(function (Company $company) {
             if (empty($company->uuid)) {
                 $company->uuid = Str::uuid()->toString();
+            }
+        });
+        // Phase 3.5: every new tenant starts with the default project roles (idempotent, insert-only).
+        static::created(function (Company $company) {
+            if (Schema::hasTable('project_roles')) {
+                ProjectStructureService::ensureDefaults((int) $company->id);
             }
         });
     }

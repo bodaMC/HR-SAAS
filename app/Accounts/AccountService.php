@@ -9,6 +9,7 @@ use App\Models\Employee;
 use App\Models\User;
 use App\Organization\EmployeeEligibility;
 use App\Organization\OrgService;
+use App\Projects\ProjectService;
 use App\Rbac\PermissionResolver;
 use App\Rbac\RbacDenied;
 use App\Rbac\RbacService;
@@ -566,9 +567,11 @@ class AccountService
             }
             // Phase 3.4: live organizational assignments end with the employment (history is kept, positions stay and show as vacant).
             $assignmentsEnded = app(OrgService::class)->endForEmployee($actor, $employee, 'employee_terminated', $employee->termination_date->toDateString(), $reason);
+            // Phase 3.5: current and scheduled project assignments end in the same transaction (history kept; reactivation restores nothing).
+            $projectAssignmentsEnded = app(ProjectService::class)->endForEmployee($actor, $employee, 'employee_terminated', $employee->termination_date->toDateString(), $reason);
             $this->auditOrFail('employee.terminated', $employee, $before, [
                 'employment_status' => 'terminated', 'termination_date' => $employee->termination_date->toDateString(),
-                'account_deactivated' => $deactivated, 'sessions_revoked' => $user !== null, 'org_assignments_ended' => $assignmentsEnded,
+                'account_deactivated' => $deactivated, 'sessions_revoked' => $user !== null, 'org_assignments_ended' => $assignmentsEnded, 'project_assignments_ended' => $projectAssignmentsEnded,
             ], $actor, $reason);
             if ($deactivated) {
                 $this->auditOrFail('account.deactivated', $user, ['is_active' => true], ['is_active' => false, 'sessions_revoked' => true, 'cause' => 'employee_terminated', 'employee_id' => $employee->id], $actor, $reason, $this->vis('account.deactivated', $user));
@@ -622,8 +625,9 @@ class AccountService
             }
             $old = ['employee_number' => $employee->employee_number, 'employment_status' => $employee->employment_status->value];
             $assignmentsEnded = app(OrgService::class)->endForEmployee($actor, $employee, 'employee_deleted', OrgService::today($actor->company_id), null);
+            $projectAssignmentsEnded = app(ProjectService::class)->endForEmployee($actor, $employee, 'employee_deleted', OrgService::today($actor->company_id), null);
             $employee->delete();
-            $this->auditOrFail('employee.deleted', $employee, $old, ['account_deactivated' => $deactivated, 'sessions_revoked' => $user !== null, 'org_assignments_ended' => $assignmentsEnded], $actor);
+            $this->auditOrFail('employee.deleted', $employee, $old, ['account_deactivated' => $deactivated, 'sessions_revoked' => $user !== null, 'org_assignments_ended' => $assignmentsEnded, 'project_assignments_ended' => $projectAssignmentsEnded], $actor);
             if ($deactivated) {
                 $this->auditOrFail('account.deactivated', $user, ['is_active' => true], ['is_active' => false, 'sessions_revoked' => true, 'cause' => 'employee_deleted', 'employee_id' => $employee->id], $actor, null, $this->vis('account.deactivated', $user));
             }

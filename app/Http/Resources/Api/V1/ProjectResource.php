@@ -7,6 +7,9 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 /**
+ * Master data only. Phase 3.5: no employee roster, no employee identifiers and no notes, ever. People appear only through the
+ * project team endpoints, which apply the same visibility rules as every other project read.
+ *
  * @mixin Project
  */
 class ProjectResource extends JsonResource
@@ -16,27 +19,18 @@ class ProjectResource extends JsonResource
         return [
             'id' => $this->id,
             'uuid' => $this->uuid,
-            'name' => $this->name,
             'code' => $this->code,
+            'name' => $this->name,
+            'name_ar' => $this->name_ar,
+            'client' => $this->client,
+            'project_type' => $this->project_type,
+            'location' => $this->location,
             'description' => $this->description,
             'start_date' => $this->start_date?->format('Y-m-d'),
-            'end_date' => $this->end_date?->format('Y-m-d'),
+            'end_date' => $this->expected_end_date?->format('Y-m-d'),
+            'actual_end_date' => $this->actual_end_date?->format('Y-m-d'),
+            'status' => $this->status,
             'is_active' => $this->is_active,
-            'employees' => $this->whenLoaded('employees', function () {
-                return $this->employees->map(function ($emp) {
-                    return [
-                        'id' => $emp->id,
-                        'uuid' => $emp->uuid,
-                        'first_name' => $emp->first_name,
-                        'last_name' => $emp->last_name,
-                        'employee_number' => $emp->employee_number,
-                        'is_project_engineer' => (bool) ($emp->pivot?->is_project_engineer ?? false),
-                        'assigned_at' => $emp->pivot?->assigned_at,
-                    ];
-                });
-            }),
-            'created_at' => $this->created_at?->toISOString(),
-            'updated_at' => $this->updated_at?->toISOString(),
         ];
     }
 }

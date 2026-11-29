@@ -2,44 +2,36 @@
 
 namespace App\Http\Requests\Api\V1\Projects;
 
-use App\Tenancy\TenantContext;
+use App\Models\Project;
+use App\Rbac\PermissionResolver;
 use Illuminate\Foundation\Http\FormRequest;
-use Illuminate\Validation\Rule;
 
 class UpdateProjectRequest extends FormRequest
 {
+    /** Coarse gate only; the exact edit.any / edit.managed decision runs under the lock in ProjectService. */
     public function authorize(): bool
     {
-        return true;
+        return PermissionResolver::has($this->user(), 'projects.edit.any') || PermissionResolver::has($this->user(), 'projects.edit.managed');
     }
 
     public function rules(): array
     {
-        $tenantId = app(TenantContext::class)->id();
-        $projectId = $this->route('project')?->id ?? $this->route('project');
+        $code = Project::withoutGlobalScopes()->where('company_id', $this->user()->company_id)->whereKey((int) $this->route('project'))->value('code');
 
         return [
-            'name' => [
-                'sometimes',
-                'required',
-                'string',
-                'max:255',
-                Rule::unique('projects', 'name')
-                    ->where('company_id', $tenantId)
-                    ->ignore($projectId),
-            ],
-            'code' => [
-                'nullable',
-                'string',
-                'max:50',
-                Rule::unique('projects', 'code')
-                    ->where('company_id', $tenantId)
-                    ->ignore($projectId),
-            ],
+            'name' => ['sometimes', 'required', 'string', 'max:255'],
+            'name_ar' => ['nullable', 'string', 'max:255'],
+            'code' => ['sometimes', 'required', 'in:'.($code ?? '')],
+            'client' => ['nullable', 'string', 'max:255'],
+            'project_type' => ['nullable', 'string', 'max:100'],
+            'location' => ['nullable', 'string', 'max:255'],
             'description' => ['nullable', 'string', 'max:1000'],
+            'notes' => ['nullable', 'string', 'max:2000'],
             'start_date' => ['nullable', 'date'],
-            'end_date' => ['nullable', 'date', 'after_or_equal:start_date'],
-            'is_active' => ['nullable', 'boolean'],
+            'end_date' => ['nullable', 'date'],
+            'status' => ['prohibited'],
+            'is_active' => ['prohibited'],
+            'project_engineer_id' => ['prohibited'],
         ];
     }
 }

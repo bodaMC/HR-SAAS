@@ -8,116 +8,111 @@ use App\Http\Requests\Api\V1\Projects\StoreProjectRequest;
 use App\Http\Requests\Api\V1\Projects\UpdateProjectRequest;
 use App\Http\Resources\Api\V1\ProjectResource;
 use App\Models\Project;
-use App\Services\Audit\AuditLogger;
+use App\Projects\ProjectAccess;
+use App\Projects\ProjectBase;
+use App\Projects\ProjectReadModel;
+use App\Projects\ProjectService;
+use App\Rbac\PermissionResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
-use Illuminate\Support\Facades\DB;
-use Symfony\Component\HttpFoundation\Response;
 
+/** Project master data, lifecycle and the guarded legacy endpoints. Reads never return an employee roster. */
 class ProjectController extends Controller
 {
-    public function __construct(
-        protected AuditLogger $auditLogger
-    ) {}
+    public function __construct(private ProjectService $svc, private ProjectReadModel $read, private ProjectAccess $access) {}
 
-    public function index(Request $request): AnonymousResourceCollection
+    private function gate(Request $r): void
     {
-        $query = Project::with('employees');
-
-        if ($request->boolean('active_only', true)) {
-            $query->where('is_active', true);
+        if (! $this->access->hasReadCapability($r->user())) {
+            throw ProjectBase::deny(403, 'forbidden');
         }
+    }
 
-        return ProjectResource::collection($query->get());
+    public function index(Request $request): JsonResponse
+    {
+        $this->gate($request);
+
+        return response()->json($this->read->list($request->user(), $request->only(['q', 'status', 'page', 'per_page', 'active_only'])));
     }
 
     public function store(StoreProjectRequest $request): JsonResponse
     {
-        $this->authorize('create', Project::class);
+        $d = $request->validated();
+        $d['expected_end_date'] = $d['end_date'] ?? null;
+        $p = $this->svc->create($request->user(), $d);
 
-        $project = DB::transaction(function () use ($request) {
-            $proj = Project::create([
-                'name' => $request->string('name'),
-                'code' => $request->input('code'),
-                'description' => $request->input('description'),
-                'start_date' => $request->input('start_date'),
-                'end_date' => $request->input('end_date'),
-                'is_active' => $request->boolean('is_active', true),
-            ]);
-
-            if ($request->has('assigned_employees')) {
-                $syncData = [];
-                foreach ($request->input('assigned_employees') as $item) {
-                    $syncData[$item['employee_id']] = [
-                        'company_id' => $proj->company_id,
-                        'is_project_engineer' => (bool) ($item['is_project_engineer'] ?? false),
-                        'assigned_at' => now(),
-                    ];
-                }
-                $proj->employees()->sync($syncData);
-            }
-
-            $this->auditLogger->log('create_project', $proj, null, $proj->toArray());
-
-            return $proj;
-        });
-
-        return (new ProjectResource($project->load('employees')))
-            ->response()
-            ->setStatusCode(Response::HTTP_CREATED);
+        return response()->json(['data' => $this->read->detail($request->user(), $p->id) ?? $this->mini($p->id)], 201);
     }
 
-    public function show(Project $project): ProjectResource
+    /** An actor who may edit but not view (explicit permission split) still gets the master data of what they just wrote, never team data. */
+    private function mini(int $id): array
     {
-        $this->authorize('view', $project);
-
-        return new ProjectResource($project->load('employees'));
+        return (new ProjectResource(Project::withoutGlobalScopes()->whereNull('deleted_at')->findOrFail($id)))->resolve();
     }
 
-    public function update(UpdateProjectRequest $request, Project $project): ProjectResource
+    public function show(Request $request, int $project): JsonResponse
     {
-        $this->authorize('update', $project);
-
-        $old = $project->toArray();
-        $project->update($request->validated());
-        $this->auditLogger->log('update_project', $project, $old, $project->fresh()->toArray());
-
-        return new ProjectResource($project->load('employees'));
-    }
-
-    public function destroy(Project $project): JsonResponse
-    {
-        $this->authorize('delete', $project);
-
-        $old = $project->toArray();
-        $project->delete();
-        $this->auditLogger->log('delete_project', $project, $old, null);
-
-        return response()->json([
-            'message' => 'Project deleted successfully.',
-        ]);
-    }
-
-    public function assignEmployees(AssignProjectEmployeesRequest $request, Project $project): JsonResponse
-    {
-        $this->authorize('update', $project);
-
-        $syncData = [];
-        foreach ($request->input('assignments') as $item) {
-            $syncData[$item['employee_id']] = [
-                'company_id' => $project->company_id,
-                'is_project_engineer' => (bool) ($item['is_project_engineer'] ?? false),
-                'assigned_at' => $item['assigned_at'] ?? now(),
-            ];
+        $this->gate($request);
+        $d = $this->read->detail($request->user(), $project);
+        if ($d === null) {
+            throw ProjectBase::deny(404, 'not_found');
         }
 
-        $project->employees()->syncWithoutDetaching($syncData);
-        $this->auditLogger->log('assign_project_employees', $project, null, $syncData);
+        return response()->json(['data' => $d]);
+    }
 
-        return response()->json([
-            'message' => 'Employees assigned to project successfully.',
-            'project' => new ProjectResource($project->fresh('employees')),
-        ]);
+    public function update(UpdateProjectRequest $request, int $project): JsonResponse
+    {
+        $d = $request->validated();
+        if (array_key_exists('end_date', $d)) {
+            $d['expected_end_date'] = $d['end_date'];
+        }
+        $this->svc->update($request->user(), $project, $d);
+
+        return response()->json(['data' => $this->read->detail($request->user(), $project) ?? $this->mini($project)]);
+    }
+
+    public function transitionPreview(Request $request, int $project): JsonResponse
+    {
+        $a = $request->validate(['action' => ['required', 'string']]);
+
+        return response()->json(['data' => $this->svc->previewTransition($request->user(), $project, $a['action'])]);
+    }
+
+    public function transitionConfirm(Request $request, int $project): JsonResponse
+    {
+        $a = $request->validate(['action' => ['required', 'string'], 'version' => ['required', 'string'], 'confirm' => ['required'], 'reason' => ['nullable', 'string'],
+            'children_decision' => ['nullable', 'in:complete,cancel'], 'restore_assignment_ids' => ['nullable', 'array'], 'restore_assignment_ids.*' => ['integer']]);
+        $this->svc->confirmTransition($request->user(), $project, $a['action'], $a);
+
+        return response()->json(['data' => $this->read->detail($request->user(), $project)]);
+    }
+
+    public function removalPreview(Request $request, int $project): JsonResponse
+    {
+        return response()->json(['data' => $this->svc->previewRemoval($request->user(), $project)]);
+    }
+
+    /** Legacy DELETE. Without confirm it answers 409 with the removal preview; with confirm=true it runs the same guarded path (unused drafts only). */
+    public function destroy(Request $request, int $project): JsonResponse
+    {
+        $user = $request->user();
+        if (! PermissionResolver::has($user, 'projects.delete')) {
+            throw ProjectBase::deny(403, 'forbidden');
+        }
+        if (! $request->has('confirm')) {
+            $prev = $this->svc->previewRemoval($user, $project);
+
+            return response()->json(['message' => __('projects.project_removal_preview_required'), 'code' => 'project_removal_preview_required', 'preview' => $prev], 409);
+        }
+        $this->svc->confirmRemoval($user, $project, $request->only(['confirm', 'version', 'reason']));
+
+        return response()->json(['message' => 'removed']);
+    }
+
+    /** Legacy assign-employees: refused with a pointer to the effective-dated endpoint. It never writes employee_projects or project_engineer_id. */
+    public function assignEmployees(AssignProjectEmployeesRequest $request, int $project): JsonResponse
+    {
+        return response()->json(['message' => __('projects.effective_dated_assignment_required'), 'code' => 'effective_dated_assignment_required', 'use' => "/api/v1/projects/$project/assignments"], 409);
     }
 }

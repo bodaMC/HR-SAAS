@@ -17,6 +17,19 @@
 */
 return [
     'groups' => [
+        // Phase 3.5. ".any" is tenant-wide; ".managed" additionally needs a current management assignment that covers the project scope;
+        // ".department" additionally needs verified department leadership. An assignment alone never grants any of these.
+        'projects' => [
+            'projects.view.any', 'projects.view.managed', 'projects.view.department',
+            'projects.history.view.any', 'projects.history.view.managed',
+            'projects.create', 'projects.edit.any', 'projects.edit.managed',
+            'projects.status.any', 'projects.status.managed',
+            'projects.archive', 'projects.delete',
+            'projects.managers.manage.any', 'projects.managers.manage.managed',
+            'projects.members.manage.any', 'projects.members.manage.managed', 'projects.members.manage.department',
+            'projects.structure.manage.any', 'projects.structure.manage.managed',
+            'projects.roles.configure', 'projects.templates.configure',
+        ],
         'employees' => [
             'employees.view',
             'employees.create',
