@@ -12,6 +12,8 @@ use App\Http\Resources\Api\V1\EmployeeResource;
 use App\Models\Company;
 use App\Models\Employee;
 use App\Organization\EmployeeEligibility;
+use App\Organization\OrgService;
+use App\Rbac\PermissionResolver;
 use App\Services\Audit\AuditLogger;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -31,6 +33,21 @@ class EmployeeController extends Controller
         $this->authorize('viewAny', Employee::class);
 
         $query = Employee::with(['department', 'jobTitle', 'manager']);
+        $canViewBasis = PermissionResolver::has($request->user(), 'work_policies.view');
+        if ($canViewBasis) {
+            $today = OrgService::today((int) $request->user()->company_id);
+            $basis = DB::table('employee_work_settings as ws')
+                ->select('ws.payment_basis')
+                ->whereColumn('ws.company_id', 'employees.company_id')
+                ->whereColumn('ws.employee_id', 'employees.id')
+                ->where('ws.effective_from', '<=', $today)
+                ->where(fn ($q) => $q->whereNull('ws.effective_to')->orWhere('ws.effective_to', '>=', $today))
+                ->orderByDesc('ws.effective_from')->orderByDesc('ws.id')->limit(1);
+            $query->select('employees.*')->selectSub($basis, 'current_payment_basis');
+            if ($request->filled('payment_basis')) {
+                $query->whereRaw('COALESCE(('.$basis->toSql()."), 'monthly') = ?", [...$basis->getBindings(), $request->input('payment_basis')]);
+            }
+        }
 
         if ($request->filled('department_id')) {
             $query->where('department_id', $request->input('department_id'));

@@ -5,6 +5,7 @@ namespace App\Http\Resources\Api\V1;
 use App\Enums\EmploymentStatus;
 use App\Enums\Gender;
 use App\Models\Employee;
+use App\Rbac\PermissionResolver;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -35,6 +36,9 @@ class EmployeeResource extends JsonResource
                 ? $this->employment_status->value
                 : $this->employment_status,
             'employment_type' => $this->employment_type,
+            $this->mergeWhen(array_key_exists('current_payment_basis', $this->resource->getAttributes()) && PermissionResolver::has($request->user(), 'work_policies.view'), [
+                'payment_basis' => $this->current_payment_basis ?? 'monthly',
+            ]),
             'is_trainee' => (bool) $this->is_trainee,
             'has_picture' => $this->avatar_path !== null,
             'picture_version' => $this->avatar_updated_at?->timestamp,

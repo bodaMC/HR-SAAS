@@ -37,6 +37,7 @@ class LeaveDayCalculator
 
         // Fetch company holidays in range
         $holidays = CompanyHoliday::where('company_id', $company->id)
+            ->where('is_active', true)
             ->whereDate('start_date', '<=', $end->format('Y-m-d'))
             ->whereDate('end_date', '>=', $start->format('Y-m-d'))
             ->get();

@@ -17,6 +17,8 @@ final class AuditVisibility
     /** @var list<string> */
     public const ACTIONS = [
         'create_holiday', 'delete_holiday', 'update_work_schedule', 'create_leave_type', 'update_leave_type',
+        'work_policy.schedule.created', 'work_policy.schedule.updated', 'work_policy.lateness.version_created', 'work_policy.overtime.version_created', 'work_policy.midday.version_created', 'work_policy.hourly.version_created',
+        'work_policy.assignment.created', 'work_policy.assignment.ended', 'work_policy.payment_basis.set', 'work_policy.payment_basis.cancelled', 'work_policy.assignment.cancelled', 'work_policy.holiday.created', 'work_policy.holiday.updated',
         'create_project', 'update_project', 'delete_project', 'assign_project_employees',
         'create_permission_request', 'approve_permission_step', 'reject_permission_request', 'cancel_permission_request',
         'create_leave_request', 'approve_leave_step', 'reject_leave_request', 'cancel_leave_request',

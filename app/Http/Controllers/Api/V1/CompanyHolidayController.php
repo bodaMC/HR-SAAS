@@ -7,6 +7,7 @@ use App\Http\Requests\Api\V1\Holidays\StoreCompanyHolidayRequest;
 use App\Http\Resources\Api\V1\CompanyHolidayResource;
 use App\Models\CompanyHoliday;
 use App\Services\Audit\AuditLogger;
+use App\WorkPolicies\WorkPolicyService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -59,6 +60,11 @@ class CompanyHolidayController extends Controller
     public function destroy(CompanyHoliday $holiday): JsonResponse
     {
         $this->authorize('delete', $holiday);
+
+        // A holiday that has already started is part of past leave results and is never deleted. Future holidays can be.
+        if ($holiday->start_date->toDateString() <= WorkPolicyService::today($holiday->company_id)) {
+            return response()->json(['message' => __('work_policies.holiday_started'), 'code' => 'holiday_started'], 422);
+        }
 
         $old = $holiday->toArray();
         $holiday->delete();

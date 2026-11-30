@@ -23,6 +23,8 @@ use App\Http\Controllers\Api\V1\ProjectController;
 use App\Http\Controllers\Api\V1\ProjectStaffingController;
 use App\Http\Controllers\Api\V1\ProjectStructureController;
 use App\Http\Controllers\Api\V1\SuperAdminController;
+use App\Http\Controllers\Api\V1\WorkPolicyController;
+use App\WorkPolicies\WorkPolicyService;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->group(function () {
@@ -112,6 +114,31 @@ Route::prefix('v1')->group(function () {
         Route::get('holidays', [CompanyHolidayController::class, 'index']);
         Route::post('holidays', [CompanyHolidayController::class, 'store']);
         Route::delete('holidays/{holiday}', [CompanyHolidayController::class, 'destroy']);
+
+        // Phase 3.6 Work Policy Management
+        Route::prefix('work-policies')->whereNumber(['id', 'employee'])->group(function () {
+            Route::get('schedules', [WorkPolicyController::class, 'schedules']);
+            Route::post('schedules', [WorkPolicyController::class, 'createSchedule']);
+            Route::match(['put', 'patch'], 'schedules/{id}', [WorkPolicyController::class, 'updateSchedule']);
+            Route::get('policies/{type}', [WorkPolicyController::class, 'policies'])->whereIn('type', array_keys(WorkPolicyService::POLICIES));
+            Route::post('policies/{type}', [WorkPolicyController::class, 'savePolicy'])->whereIn('type', array_keys(WorkPolicyService::POLICIES));
+            Route::post('policies/{type}/{id}/{action}', [WorkPolicyController::class, 'changePolicy'])->whereIn('type', array_keys(WorkPolicyService::POLICIES))->whereIn('action', ['correct', 'end', 'cancel']);
+            Route::get('assignments', [WorkPolicyController::class, 'assignments']);
+            Route::post('assignments', [WorkPolicyController::class, 'assign']);
+            Route::post('assignments/{id}/end', [WorkPolicyController::class, 'endAssignment']);
+            Route::post('assignments/{id}/cancel', [WorkPolicyController::class, 'cancelAssignment']);
+            Route::post('employees/{employee}/payment-basis/{id}/cancel', [WorkPolicyController::class, 'cancelPaymentBasis']);
+            Route::post('employees/{employee}/overtime-multiplier/{id}/cancel', [WorkPolicyController::class, 'cancelMultiplier']);
+            Route::get('context', [WorkPolicyController::class, 'context']);
+            Route::get('employees/{employee}/settings', [WorkPolicyController::class, 'settings']);
+            Route::post('employees/{employee}/payment-basis', [WorkPolicyController::class, 'paymentBasis']);
+            Route::post('employees/{employee}/overtime-multiplier', [WorkPolicyController::class, 'multiplier']);
+            Route::get('holidays', [WorkPolicyController::class, 'holidays']);
+            Route::post('holidays', [WorkPolicyController::class, 'createHoliday']);
+            Route::match(['put', 'patch'], 'holidays/{id}', [WorkPolicyController::class, 'updateHoliday']);
+            Route::get('employees', [WorkPolicyController::class, 'employees']);
+            Route::get('resolve', [WorkPolicyController::class, 'resolve']);
+        });
 
         // Phase 8 — Projects
         Route::get('projects', [ProjectController::class, 'index']);

@@ -30,6 +30,11 @@ return [
             'projects.structure.manage.any', 'projects.structure.manage.managed',
             'projects.roles.configure', 'projects.templates.configure',
         ],
+        // Phase 3.6. Configuration only. The overtime multiplier is a sensitive per-employee setting with its own view and manage permissions.
+        'work_policies' => [
+            'work_policies.view', 'work_policies.manage', 'work_policies.assignments.manage',
+            'work_policies.overtime_multiplier.view', 'work_policies.overtime_multiplier.manage',
+        ],
         'employees' => [
             'employees.view',
             'employees.create',
