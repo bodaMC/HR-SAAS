@@ -7,16 +7,20 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\Leave\ActionLeaveRequestRequest;
 use App\Http\Requests\Api\V1\Leave\StoreLeaveRequestRequest;
 use App\Http\Resources\Api\V1\LeaveRequestResource;
+use App\Models\ApprovalWorkflow;
 use App\Models\CasualLeaveTracker;
 use App\Models\Employee;
 use App\Models\LeaveAllocation;
 use App\Models\LeaveRequest;
 use App\Models\LeaveType;
+use App\Models\OrgPosition;
+use App\Rbac\PermissionResolver;
 use App\Services\Audit\AuditLogger;
 use App\Services\Leave\LeaveDayCalculator;
 use App\Services\Notification\WorkflowNotificationService;
 use App\Services\Workflow\ApprovalWorkflowGenerator;
 use App\Services\Workflow\ApprovalWorkflowTransitionService;
+use App\Services\Workflow\RequestBalancePostings;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -35,15 +39,85 @@ class LeaveRequestController extends Controller
         protected AuditLogger $auditLogger
     ) {}
 
+    public function resolveLegacy(Request $request, ApprovalWorkflow $workflow): JsonResponse
+    {
+        $actor = $request->user();
+        abort_unless($actor->company_id === $workflow->company_id && PermissionResolver::has($actor, 'requests.resolve'), 403);
+        $data = $request->validate(['reason' => ['required', 'string', 'max:1000'],
+            'balance_resolution' => ['sometimes', 'in:no_usage,already_settled'],
+            'evidence' => ['required_with:balance_resolution', 'string', 'min:10', 'max:1000']]);
+        DB::transaction(function () use ($workflow, $actor, $data) {
+            $workflow = ApprovalWorkflow::lockForUpdate()->findOrFail($workflow->id);
+            $subject = $workflow->approvable()->where('company_id', $actor->company_id)->lockForUpdate()->firstOrFail();
+            abort_if($subject->employee?->user_id === $actor->id, 403);
+            abort_unless($workflow->submitted_by_user_id === null && $workflow->status === 'pending' && $subject->status === 'pending', 409);
+            if (isset($data['balance_resolution'])) {
+                abort_unless(PermissionResolver::has($actor, 'requests.correct'), 403);
+                abort_unless($subject->balance_postings === null, 409);
+                $subject->balance_postings = [];
+                $subject->save();
+                $this->auditLogger->record('workflow.balance_reconciled', $subject, ['status' => 'pending'], $data, $actor, $data['reason']);
+            }
+            $steps = $workflow->steps()->get()->keyBy('step_order');
+            abort_if($steps->contains(fn ($step) => in_array($step->status, ['rejected', 'cancelled'], true)), 409, 'A terminal decision already exists. Use administrative cancellation.');
+            $before = $workflow->only(['current_step_order', 'total_steps']);
+            $last = max((int) $steps->keys()->max(), $workflow->total_steps);
+            $order = 1;
+            while ($steps->has($order) && in_array($steps[$order]->status, ['approved', 'skipped'], true)) {
+                $order++;
+            }
+            $pending = $steps->get($order);
+            if ($pending) {
+                abort_unless($pending->status === 'pending', 409);
+                if ($workflow->current_step_order === $order && $workflow->total_steps === $last) {
+                    abort_unless(isset($data['balance_resolution']), 409);
+
+                    return;
+                }
+            } else {
+                $pending = $workflow->steps()->create(['step_order' => $order, 'role_type' => 'administrative_resolution', 'status' => 'pending']);
+                $last = max($last, $order);
+            }
+            $workflow->update(['current_step_order' => $pending->step_order, 'total_steps' => $last]);
+            $this->auditLogger->record('workflow.legacy_resolved', $workflow, $before, $workflow->only(['current_step_order', 'total_steps']) + ['step_id' => $pending->id], $actor, $data['reason']);
+            // Phase 4.1.D: whoever now owns the step hears about it.
+            $this->notificationService->notifyNextApprover($workflow->fresh(['steps.approverEmployee.user']));
+        });
+
+        return response()->json(['message' => 'Legacy workflow resolved.']);
+    }
+
+    public function configureExecutiveLeave(Request $request, int $position): JsonResponse
+    {
+        $actor = $request->user();
+        abort_unless(PermissionResolver::has($actor, 'approval_workflows.manage'), 403);
+        $request->validate(['enabled' => ['required', 'boolean']]);
+        $enabled = $request->boolean('enabled');
+        DB::transaction(function () use ($position, $actor, $enabled) {
+            $record = OrgPosition::where('company_id', $actor->company_id)->where('kind', 'position')->where('status', 'active')->lockForUpdate()->findOrFail($position);
+            $before = (bool) $record->executive_leave_recording;
+            if ($before !== $enabled) {
+                $record->executive_leave_recording = $enabled;
+                $record->save();
+                $this->auditLogger->record('workflow.executive_leave_configured', $record, ['enabled' => $before], ['enabled' => $enabled], $actor);
+            }
+        });
+
+        return response()->json(['enabled' => $enabled]);
+    }
+
     /**
      * List leave requests.
      */
     public function index(Request $request): AnonymousResourceCollection
     {
         $user = $request->user();
-        $query = LeaveRequest::with(['employee', 'leaveType', 'project', 'workflow.steps.approverEmployee']);
+        $query = LeaveRequest::with(['employee', 'leaveType', 'project', 'workflow.steps.approverEmployee', 'workflow.steps.actionedBy']);
 
-        if ($user->role === UserRole::Owner || $user->role === UserRole::Admin) {
+        if ($request->boolean('mine')) {
+            // Phase 4.1.C: the requester's own list, whatever the caller's broader view permission allows.
+            $query->where('employee_id', $user->employee?->id ?? 0);
+        } elseif (PermissionResolver::has($user, 'requests.view')) {
             if ($request->filled('employee_id')) {
                 $query->where('employee_id', $request->integer('employee_id'));
             }
@@ -75,15 +149,16 @@ class LeaveRequestController extends Controller
     {
         $user = $request->user();
 
-        if (($user->role === UserRole::Owner || $user->role === UserRole::Admin) && $request->filled('employee_id')) {
-            $employee = Employee::findOrFail($request->integer('employee_id'));
+        if ($request->filled('employee_id') && $request->integer('employee_id') !== $user->employee?->id) {
+            abort_unless(PermissionResolver::has($user, 'requests.submit_on_behalf'), 403);
+            $employee = Employee::where('company_id', $user->company_id)->findOrFail($request->integer('employee_id'));
         } else {
             $employee = $user->employee;
         }
 
         if (! $employee) {
             throw ValidationException::withMessages([
-                'employee_id' => ['User does not have an associated employee record.'],
+                'employee_id' => [__('approvals.no_employee_record')],
             ]);
         }
 
@@ -93,20 +168,20 @@ class LeaveRequestController extends Controller
         $year = $startDate->year;
 
         $calendarDaysCount = (int) $startDate->diffInDays($endDate) + 1;
-        $isSickLeave = $leaveType->code === 'SICK';
+        $isSickLeave = $leaveType->accountingCode() === 'SICK';
         $deductedDays = $this->dayCalculator->calculateDeductedDays($leaveType, $startDate, $endDate, $employee->company);
 
         if ($deductedDays <= 0) {
             throw ValidationException::withMessages([
-                'start_date' => ['The selected dates contain zero working days.'],
+                'start_date' => [__('approvals.zero_working_days')],
             ]);
         }
 
         // Validate Casual Leave quota
-        if ($leaveType->code === 'CASUAL') {
+        if ($leaveType->accountingCode() === 'CASUAL') {
             if ($deductedDays > 2) {
                 throw ValidationException::withMessages([
-                    'end_date' => ['Casual leave cannot exceed 2 consecutive working days per request.'],
+                    'end_date' => [__('approvals.casual_max_consecutive')],
                 ]);
             }
 
@@ -117,22 +192,22 @@ class LeaveRequestController extends Controller
 
             if (($casualTracker->used_quota_days + $casualTracker->pending_quota_days + $deductedDays) > $casualTracker->max_quota_days) {
                 throw ValidationException::withMessages([
-                    'leave_type_id' => ['Insufficient Casual Leave quota. Max 7 days allowed per year.'],
+                    'leave_type_id' => [__('approvals.casual_quota_exceeded')],
                 ]);
             }
         }
 
         // Validate Annual Leave balance
-        if ($leaveType->code === 'ANNUAL' || $leaveType->code === 'CASUAL' || $leaveType->deducts_from_annual_balance) {
+        if ($leaveType->accountingCode() === 'ANNUAL' || $leaveType->accountingCode() === 'CASUAL' || $leaveType->deducts_from_annual_balance) {
             $annualAllocation = LeaveAllocation::where('employee_id', $employee->id)
                 ->where('year', $year)
-                ->whereHas('leaveType', fn ($q) => $q->where('code', 'ANNUAL'))
+                ->whereHas('leaveType', fn ($q) => $q->accountingCategory('ANNUAL'))
                 ->first();
 
             $availableDays = $annualAllocation ? $annualAllocation->remaining_days : 0;
             if ($deductedDays > $availableDays) {
                 throw ValidationException::withMessages([
-                    'leave_type_id' => ["Insufficient Annual Leave balance. Requested: {$deductedDays} days, Available: {$availableDays} days."],
+                    'leave_type_id' => [__('approvals.annual_balance_insufficient')],
                 ]);
             }
         }
@@ -151,40 +226,50 @@ class LeaveRequestController extends Controller
                 'status' => 'pending',
             ]);
 
+            $postings = [];
             // Reserve pending Casual quota
-            if ($leaveType->code === 'CASUAL') {
-                $casualTracker = CasualLeaveTracker::firstOrCreate(
+            if ($leaveType->accountingCode() === 'CASUAL') {
+                $casualTracker = CasualLeaveTracker::lockForUpdate()->firstOrCreate(
                     ['company_id' => $employee->company_id, 'employee_id' => $employee->id, 'year' => $year],
                     ['max_quota_days' => 7.00, 'used_quota_days' => 0.00, 'pending_quota_days' => 0.00]
                 );
                 $casualTracker->pending_quota_days += $deductedDays;
-                $casualTracker->save();
+                $postings[] = RequestBalancePostings::save($casualTracker);
             }
 
             // Reserve pending Annual Leave
-            if ($leaveType->code === 'ANNUAL' || $leaveType->code === 'CASUAL' || $leaveType->deducts_from_annual_balance) {
+            if ($leaveType->accountingCode() === 'ANNUAL' || $leaveType->accountingCode() === 'CASUAL' || $leaveType->deducts_from_annual_balance) {
                 $annualAllocation = LeaveAllocation::where('employee_id', $employee->id)
                     ->where('year', $year)
-                    ->whereHas('leaveType', fn ($q) => $q->where('code', 'ANNUAL'))
-                    ->first();
+                    ->whereHas('leaveType', fn ($q) => $q->accountingCategory('ANNUAL'))
+                    ->lockForUpdate()->first();
 
                 if ($annualAllocation) {
                     $annualAllocation->pending_days += $deductedDays;
-                    $annualAllocation->save();
+                    $postings[] = RequestBalancePostings::save($annualAllocation);
                 }
             }
 
-            // Generate dynamic approval workflow
-            $workflow = $this->workflowGenerator->generateForLeave($leaveReq);
+            $leaveReq->balance_postings = $postings;
+            $leaveReq->save();
+
+            // Generate the approval workflow from the tenant's configured route, or the previous routing when
+            // the tenant has configured none for leave.
+            $workflow = $this->workflowGenerator->generateForLeave(
+                $leaveReq,
+                $request->user(),
+                $request->boolean('executive_leave_recording'),
+                $this->routingContext($request),
+            );
 
             if ($workflow->status === 'approved') {
                 $this->transitionService->finalizeRequestApproval($leaveReq, auth()->user());
-                $this->notificationService->notifyHrOfCeoSubmission($leaveReq);
+                $this->notificationService->notifyExecutiveLeaveRecorded($leaveReq);
             } else {
                 $this->notificationService->notifyRequestSubmitted($leaveReq);
             }
 
-            $this->auditLogger->log('create_leave_request', $leaveReq, null, $leaveReq->toArray());
+            $this->auditLogger->record('create_leave_request', $leaveReq, null, $leaveReq->toArray(), $request->user());
 
             return $leaveReq->fresh(['employee', 'leaveType', 'project', 'workflow.steps.approverEmployee']);
         });
@@ -202,7 +287,14 @@ class LeaveRequestController extends Controller
         $this->authorize('view', $leaveRequest);
         $leaveRequest->load(['employee', 'leaveType', 'project', 'workflow.steps.approverEmployee', 'workflow.steps.actionedBy']);
 
-        return new LeaveRequestResource($leaveRequest);
+        $resource = new LeaveRequestResource($leaveRequest);
+        $workflow = $leaveRequest->workflow;
+        if ($workflow?->status === 'pending' && (PermissionResolver::has(request()->user(), 'requests.resolve') || PermissionResolver::has(request()->user(), 'requests.reroute'))) {
+            $step = $workflow->steps->firstWhere('step_order', $workflow->current_step_order);
+            $resource->additional(['meta' => ['approval_requires_resolution' => $step && $this->transitionService->requiresResolution($workflow, $step, $leaveRequest)]]);
+        }
+
+        return $resource;
     }
 
     /**
@@ -210,18 +302,8 @@ class LeaveRequestController extends Controller
      */
     public function approve(ActionLeaveRequestRequest $request, LeaveRequest $leaveRequest): JsonResponse
     {
-        $this->authorize('actionStep', $leaveRequest);
-
-        $workflow = $leaveRequest->workflow;
-        if (! $workflow) {
-            throw new \RuntimeException('No active workflow found.');
-        }
-
-        $oldStatus = $leaveRequest->status;
-        $this->transitionService->approveStep($workflow, $request->user(), $request->input('comments'));
-
+        $this->decide($request, $leaveRequest, 'approved');
         $leaveRequest->refresh();
-        $this->auditLogger->log('approve_leave_step', $leaveRequest, ['status' => $oldStatus], ['status' => $leaveRequest->status]);
 
         return response()->json([
             'message' => 'Step approved successfully.',
@@ -234,19 +316,8 @@ class LeaveRequestController extends Controller
      */
     public function reject(ActionLeaveRequestRequest $request, LeaveRequest $leaveRequest): JsonResponse
     {
-        $this->authorize('actionStep', $leaveRequest);
-
-        $reason = $request->input('rejection_reason', $request->input('comments', 'Rejected by approver.'));
-        $workflow = $leaveRequest->workflow;
-        if (! $workflow) {
-            throw new \RuntimeException('No active workflow found.');
-        }
-
-        $oldStatus = $leaveRequest->status;
-        $this->transitionService->rejectStep($workflow, $request->user(), $reason);
-
+        $this->decide($request, $leaveRequest, 'rejected');
         $leaveRequest->refresh();
-        $this->auditLogger->log('reject_leave_request', $leaveRequest, ['status' => $oldStatus], ['status' => 'rejected', 'reason' => $reason]);
 
         return response()->json([
             'message' => 'Leave request rejected.',
@@ -254,27 +325,67 @@ class LeaveRequestController extends Controller
         ]);
     }
 
+    private function decide(ActionLeaveRequestRequest $request, LeaveRequest $leaveRequest, string $decision): void
+    {
+        $exceptional = $request->boolean('exceptional');
+        $this->authorize($exceptional ? 'intervene' : 'actionStep', $leaveRequest);
+        $workflow = $leaveRequest->workflow;
+        $step = $workflow?->currentStep();
+        if (! $request->filled('step_id') && $workflow?->steps()->where('actioned_by_user_id', $request->user()->id)->exists()) {
+            abort(409, 'Select the current approval step.');
+        }
+        abort_unless($step && (! $request->filled('step_id') || $request->integer('step_id') === $step->id), 409);
+        $reason = $decision === 'rejected' ? $request->input('rejection_reason') ?? $request->input('comments') : $request->input('comments');
+        $this->transitionService->decide($step, $request->user(), $decision, $reason, $exceptional);
+    }
+
     /**
-     * Cancel a pending leave request.
+     * Phase 4.1.B: the alternative approvers and the substitute named at submission.
+     *
+     * @return array{alternatives: array<int, int>, substitute_employee_id: int|null}
      */
-    public function cancel(LeaveRequest $leaveRequest): JsonResponse
+    private function routingContext(Request $request): array
+    {
+        $alternatives = [];
+        foreach ((array) $request->input('alternative_approvers', []) as $choice) {
+            if (is_array($choice) && isset($choice['step_order'], $choice['employee_id'])) {
+                $alternatives[(int) $choice['step_order']] = (int) $choice['employee_id'];
+            }
+        }
+
+        return [
+            'alternatives' => $alternatives,
+            'substitute_employee_id' => $request->filled('substitute_employee_id') ? $request->integer('substitute_employee_id') : null,
+        ];
+    }
+
+    public function reassign(Request $request, LeaveRequest $leaveRequest): JsonResponse
+    {
+        abort_unless(PermissionResolver::has($request->user(), 'requests.resolve') || PermissionResolver::has($request->user(), 'requests.reroute'), 403);
+        $data = $request->validate(['step_id' => ['required', 'integer'], 'approver_employee_id' => ['required', 'integer'], 'reason' => ['nullable', 'string', 'max:1000']]);
+        $step = $leaveRequest->workflow?->currentStep();
+        abort_unless($step && $step->id === (int) $data['step_id'], 409);
+        $this->transitionService->reassign($step, $request->user(), (int) $data['approver_employee_id'], $data['reason'] ?? null);
+
+        return response()->json(['message' => 'Approval step reassigned.']);
+    }
+
+    public function cancel(Request $request, LeaveRequest $leaveRequest): JsonResponse
     {
         $this->authorize('cancel', $leaveRequest);
-
-        DB::transaction(function () use ($leaveRequest) {
-            $this->transitionService->revertPendingBalances($leaveRequest);
-
-            $leaveRequest->status = 'cancelled';
-            $leaveRequest->save();
-
-            if ($leaveRequest->workflow) {
-                $leaveRequest->workflow->status = 'cancelled';
-                $leaveRequest->workflow->save();
-                $leaveRequest->workflow->steps()->where('status', 'pending')->update(['status' => 'cancelled']);
-            }
-
-            $this->auditLogger->log('cancel_leave_request', $leaveRequest, ['status' => 'pending'], ['status' => 'cancelled']);
-        });
+        $data = $request->validate(['reason' => ['nullable', 'string', 'max:1000'],
+            'balance_resolution' => ['sometimes', 'in:no_usage,already_settled,verified_usage'],
+            'usage' => ['required_if:balance_resolution,verified_usage', 'prohibited_unless:balance_resolution,verified_usage', 'array', 'min:1', 'max:3'],
+            'usage.*' => ['array:bucket,id,changes,amount'],
+            'usage.*.bucket' => ['required', 'string', 'distinct:strict'],
+            'usage.*.id' => ['required', 'integer', 'min:1'],
+            // Phase 4.1 correction: either the internal counters, or the documented amount in hundredths.
+            'usage.*.changes' => ['required_without:usage.*.amount', 'array', 'max:3'],
+            'usage.*.changes.*' => ['required', 'integer', 'min:1'],
+            'usage.*.amount' => ['required_without:usage.*.changes', 'integer', 'min:1'],
+            'evidence' => ['required_with:balance_resolution', 'string', 'min:10', 'max:1000'],
+        ]);
+        $this->transitionService->cancel($leaveRequest, $request->user(), $data['reason'] ?? null, $data['balance_resolution'] ?? null, $data['evidence'] ?? null, $data['usage'] ?? []);
 
         return response()->json(['message' => 'Leave request cancelled successfully.']);
     }

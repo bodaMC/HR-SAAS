@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Tenancy\Traits\BelongsToCompany;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -15,6 +16,7 @@ class LeaveType extends Model
     use BelongsToCompany, HasFactory, SoftDeletes;
 
     protected $fillable = [
+        'accounting_category',
         'name',
         'code',
         'description',
@@ -40,6 +42,17 @@ class LeaveType extends Model
             'carries_forward' => 'boolean',
             'is_active' => 'boolean',
         ];
+    }
+
+    public function accountingCode(): string
+    {
+        return $this->accounting_category ?? strtoupper((string) $this->code);
+    }
+
+    public function scopeAccountingCategory(Builder $query, string $category): void
+    {
+        $query->where(fn ($q) => $q->where('accounting_category', $category)
+            ->orWhere(fn ($legacy) => $legacy->whereNull('accounting_category')->whereRaw('UPPER(code) = ?', [$category])));
     }
 
     protected static function booted(): void

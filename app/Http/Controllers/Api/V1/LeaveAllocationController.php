@@ -67,7 +67,7 @@ class LeaveAllocationController extends Controller
         $allocation = null;
         if ($shouldPersist) {
             $annualLeaveType = LeaveType::where('company_id', $employee->company_id)
-                ->where('code', 'ANNUAL')
+                ->accountingCategory('ANNUAL')
                 ->firstOrFail();
 
             $allocation = LeaveAllocation::updateOrCreate(

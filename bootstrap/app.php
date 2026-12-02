@@ -72,12 +72,17 @@ return Application::configure(basePath: dirname(__DIR__))
 
         // Project API validation: add the stable lang keys behind the localized messages so the web layer can show exact, translated text without passing backend text through.
         $exceptions->render(function (ValidationException $e, Request $request) {
-            if (! $request->is('api/v1/projects', 'api/v1/projects/*', 'api/v1/project-roles', 'api/v1/project-roles/*', 'api/v1/project-phase-templates', 'api/v1/project-phase-templates/*', 'api/v1/work-policies', 'api/v1/work-policies/*')) {
+            if (! $request->is('api/v1/projects', 'api/v1/projects/*', 'api/v1/project-roles', 'api/v1/project-roles/*', 'api/v1/project-phase-templates', 'api/v1/project-phase-templates/*', 'api/v1/work-policies', 'api/v1/work-policies/*', 'api/v1/approval-routes', 'api/v1/approval-routes/*', 'api/v1/routing-preview', 'api/v1/approvals', 'api/v1/leave-requests', 'api/v1/leave-requests/*', 'api/v1/permission-requests', 'api/v1/permission-requests/*')) {
                 return null;
             }
+            $group = match (true) {
+                $request->is('api/v1/work-policies', 'api/v1/work-policies/*') => 'work_policies',
+                $request->is('api/v1/approval-routes', 'api/v1/approval-routes/*', 'api/v1/routing-preview', 'api/v1/approvals', 'api/v1/leave-requests', 'api/v1/leave-requests/*', 'api/v1/permission-requests', 'api/v1/permission-requests/*') => 'approvals',
+                default => 'projects',
+            };
             $known = [];
             foreach (['en', 'ar'] as $l) {
-                foreach ((array) trans($request->is('api/v1/work-policies', 'api/v1/work-policies/*') ? 'work_policies' : 'projects', [], $l) as $k => $v) {
+                foreach ((array) trans($group, [], $l) as $k => $v) {
                     if (is_string($v)) {
                         $known[$v] = $k;
                     }

@@ -16,6 +16,7 @@ class PermissionRequest extends Model
 
     protected $fillable = [
         'employee_id',
+        'project_id',
         'type',
         'date',
         'start_time',
@@ -35,6 +36,7 @@ class PermissionRequest extends Model
     protected function casts(): array
     {
         return [
+            'balance_postings' => 'array',
             'date' => 'date',
             'duration_hours' => 'decimal:2',
             'is_late_submission' => 'boolean',
@@ -62,6 +64,11 @@ class PermissionRequest extends Model
     public function employee(): BelongsTo
     {
         return $this->belongsTo(Employee::class);
+    }
+
+    public function project(): BelongsTo
+    {
+        return $this->belongsTo(Project::class);
     }
 
     public function finalActionedBy(): BelongsTo

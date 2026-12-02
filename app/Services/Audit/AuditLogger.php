@@ -11,6 +11,12 @@ use Illuminate\Support\Facades\Request;
 
 class AuditLogger
 {
+    public function record(string $action, Model $subject, ?array $before, array $after, User $actor, ?string $reason = null): AuditLog
+    {
+        return $this->log($action, $subject, $before, $after, $actor, $reason)
+            ?? throw new \RuntimeException('A tenant audit record is required.');
+    }
+
     /**
      * Log an administrative or business action to the audit logs table.
      *

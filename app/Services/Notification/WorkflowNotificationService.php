@@ -2,14 +2,24 @@
 
 namespace App\Services\Notification;
 
-use App\Enums\UserRole;
+use App\Approval\ApprovalStepSource;
 use App\Models\ApprovalWorkflow;
 use App\Models\ApprovalWorkflowStep;
 use App\Models\LeaveRequest;
 use App\Models\Notification;
 use App\Models\PermissionRequest;
 use App\Models\User;
+use App\Rbac\PermissionResolver;
+use App\Services\Workflow\ApproverEligibility;
+use Illuminate\Database\UniqueConstraintViolationException;
 
+/**
+ * Phase 4.1.D: in-app notifications for the approval lifecycle, on the existing notifications table.
+ *
+ * Every notification carries a stable de-duplication key, so a retried request, a repeated scheduled reminder
+ * or two concurrent writers can never produce the same message twice for the same user. Notifications never
+ * change a request: nothing here approves, rejects or escalates anything.
+ */
 class WorkflowNotificationService
 {
     /**
@@ -27,13 +37,19 @@ class WorkflowNotificationService
                 'request_submitted',
                 "{$requestType} Request Submitted",
                 "Your {$requestType} request has been submitted successfully.",
-                ['request_id' => $request->id, 'uuid' => $request->uuid, 'type' => $requestType]
+                ['request_id' => $request->id, 'uuid' => $request->uuid, 'type' => $requestType],
+                "request:{$requestType}:{$request->id}:submitted:{$requesterUser->id}"
             );
         }
 
         $workflow = $request->workflow;
         if ($workflow) {
             $currentStep = $workflow->currentStep();
+            if ($currentStep && ! $this->stepAvailable($currentStep, $request)) {
+                $this->notifyResolutionRequired($workflow);
+
+                return;
+            }
             if ($currentStep && $currentStep->approverEmployee?->user) {
                 $this->createNotification(
                     $request->company_id,
@@ -47,7 +63,8 @@ class WorkflowNotificationService
                         'type' => $requestType,
                         'workflow_id' => $workflow->id,
                         'step_id' => $currentStep->id,
-                    ]
+                    ],
+                    "step:{$currentStep->id}:assignment:{$currentStep->approverEmployee->user->id}"
                 );
             }
         }
@@ -64,9 +81,7 @@ class WorkflowNotificationService
         }
 
         $requestType = $workflow->approvable instanceof LeaveRequest ? 'Leave' : 'Permission';
-        $approverName = $step->approverEmployee
-            ? "{$step->approverEmployee->first_name} {$step->approverEmployee->last_name}"
-            : 'Approver';
+        $approverName = $step->actionedBy?->name ?? 'Approver';
 
         $this->createNotification(
             $workflow->company_id,
@@ -79,7 +94,8 @@ class WorkflowNotificationService
                 'type' => $requestType,
                 'workflow_id' => $workflow->id,
                 'step_order' => $step->step_order,
-            ]
+            ],
+            "step:{$step->id}:approved:{$requesterUser->id}"
         );
     }
 
@@ -89,7 +105,12 @@ class WorkflowNotificationService
     public function notifyNextApprover(ApprovalWorkflow $workflow): void
     {
         $currentStep = $workflow->currentStep();
-        if (! $currentStep || ! $currentStep->approverEmployee?->user) {
+        if (! $currentStep) {
+            return;
+        }
+        if (! $this->stepAvailable($currentStep, $workflow->approvable)) {
+            $this->notifyResolutionRequired($workflow);
+
             return;
         }
 
@@ -97,10 +118,11 @@ class WorkflowNotificationService
         $requestType = $approvable instanceof LeaveRequest ? 'Leave' : 'Permission';
         $employee = $approvable?->employee;
         $requesterName = $employee ? "{$employee->first_name} {$employee->last_name}" : 'An employee';
+        $userId = $currentStep->approverEmployee->user->id;
 
         $this->createNotification(
             $workflow->company_id,
-            $currentStep->approverEmployee->user->id,
+            $userId,
             'approval_required',
             "{$requestType} Request Requires Your Approval",
             "{$requesterName} submitted a {$requestType} request that is now awaiting your approval.",
@@ -109,14 +131,68 @@ class WorkflowNotificationService
                 'type' => $requestType,
                 'workflow_id' => $workflow->id,
                 'step_id' => $currentStep->id,
-            ]
+            ],
+            "step:{$currentStep->id}:assignment:{$userId}"
         );
+    }
+
+    /**
+     * Phase 4.1.D: the requester is told when their request is moved to a different approver.
+     */
+    public function notifyReassigned(ApprovalWorkflow $workflow, ApprovalWorkflowStep $step, ?string $reason): void
+    {
+        $requesterUser = $workflow->approvable?->employee?->user;
+        if (! $requesterUser) {
+            return;
+        }
+
+        $requestType = $workflow->approvable instanceof LeaveRequest ? 'Leave' : 'Permission';
+        $step->loadMissing('approverEmployee');
+        $name = $step->approverEmployee
+            ? trim($step->approverEmployee->first_name.' '.$step->approverEmployee->last_name)
+            : 'another approver';
+
+        $this->createNotification(
+            $workflow->company_id,
+            $requesterUser->id,
+            'request_reassigned',
+            "{$requestType} Request Reassigned",
+            "Your {$requestType} request is now awaiting approval from {$name}.".($reason ? " Reason: {$reason}" : ''),
+            [
+                'request_id' => $workflow->approvable_id,
+                'type' => $requestType,
+                'workflow_id' => $workflow->id,
+                'step_id' => $step->id,
+            ],
+            "step:{$step->id}:reassigned:{$requesterUser->id}"
+        );
+    }
+
+    private function stepAvailable(ApprovalWorkflowStep $step, LeaveRequest|PermissionRequest $request): bool
+    {
+        $date = $request instanceof LeaveRequest ? $request->start_date : $request->date;
+
+        return app(ApproverEligibility::class)->reason($step->approverEmployee, (int) $request->company_id, $date,
+            ! ApprovalStepSource::permissionExempt($step->role_type)) === null;
+    }
+
+    private function notifyResolutionRequired(ApprovalWorkflow $workflow): void
+    {
+        $request = $workflow->approvable;
+        $step = $workflow->currentStep();
+        foreach (User::where('company_id', $workflow->company_id)->where('is_active', true)->get() as $user) {
+            if (PermissionResolver::has($user, 'requests.resolve')) {
+                $this->createNotification($workflow->company_id, $user->id, 'resolution_required', 'Approval needs resolution',
+                    'A required approver is unavailable.', ['type' => $request instanceof LeaveRequest ? 'Leave' : 'Permission', 'request_id' => $request->id, 'step_id' => $step->id],
+                    "step:{$step->id}:resolution:{$user->id}");
+            }
+        }
     }
 
     /**
      * Notify requester that their request was rejected.
      */
-    public function notifyRejected(LeaveRequest|PermissionRequest $request, string $rejectionReason): void
+    public function notifyRejected(LeaveRequest|PermissionRequest $request, ?string $rejectionReason): void
     {
         $requesterUser = $request->employee?->user;
         if (! $requesterUser) {
@@ -130,76 +206,57 @@ class WorkflowNotificationService
             $requesterUser->id,
             'request_rejected',
             "{$requestType} Request Rejected",
-            "Your {$requestType} request has been rejected. Reason: {$rejectionReason}",
+            "Your {$requestType} request has been rejected.".($rejectionReason ? " Reason: {$rejectionReason}" : ''),
             [
                 'request_id' => $request->id,
                 'uuid' => $request->uuid,
                 'type' => $requestType,
                 'rejection_reason' => $rejectionReason,
-            ]
+            ],
+            "request:{$requestType}:{$request->id}:rejected:{$requesterUser->id}"
         );
     }
 
-    /**
-     * Notify requester and HR of implicit approval.
-     */
-    public function notifyImplicitApproval(LeaveRequest|PermissionRequest $request): void
+    public function notifyCancelled(ApprovalWorkflow|LeaveRequest|PermissionRequest $subject): void
     {
-        $requesterUser = $request->employee?->user;
-        $requestType = $request instanceof LeaveRequest ? 'Leave' : 'Permission';
-
-        if ($requesterUser) {
-            $this->createNotification(
-                $request->company_id,
-                $requesterUser->id,
-                'implicit_approval',
-                "{$requestType} Request Implicitly Approved",
-                "Your {$requestType} request was automatically approved at the end of the working day.",
-                ['request_id' => $request->id, 'uuid' => $request->uuid, 'type' => $requestType]
-            );
+        $workflow = $subject instanceof ApprovalWorkflow ? $subject : $subject->workflow;
+        $request = $subject instanceof ApprovalWorkflow ? $subject->approvable : $subject;
+        $steps = $workflow ? $workflow->steps()->with(['approverEmployee.user', 'actionedBy'])->get() : collect();
+        $ids = $steps->flatMap(fn ($step) => [$step->approverEmployee?->user, $step->actionedBy])
+            ->push($request->employee?->user)
+            ->filter(fn ($user) => $user && $user->company_id === $request->company_id)->pluck('id')->unique();
+        $type = $request instanceof LeaveRequest ? 'Leave' : 'Permission';
+        foreach ($ids as $userId) {
+            $this->createNotification($request->company_id, $userId, 'request_cancelled', 'Request cancelled',
+                'A request in your approval workflow has been cancelled.', ['workflow_id' => $workflow?->id, 'request_id' => $request->id, 'type' => $type],
+                "request:{$type}:{$request->id}:cancelled:{$userId}");
         }
+    }
 
-        // Notify HR/Admin users
-        $hrUsers = User::where('company_id', $request->company_id)
-            ->whereIn('role', [UserRole::Owner, UserRole::Admin])
-            ->get();
-
-        foreach ($hrUsers as $hrUser) {
-            $this->createNotification(
-                $request->company_id,
-                $hrUser->id,
-                'implicit_approval_notice',
-                'Implicit Approval Processed',
-                "A {$requestType} request for {$request->employee->first_name} {$request->employee->last_name} was implicitly approved at end of working day.",
-                ['request_id' => $request->id, 'uuid' => $request->uuid, 'type' => $requestType]
-            );
+    public function notifyExecutiveLeaveRecorded(LeaveRequest $request): void
+    {
+        if ($userId = $request->employee?->user_id) {
+            $this->createNotification($request->company_id, $userId, 'executive_leave_recorded', 'Leave recorded',
+                'Your leave was recorded on your behalf and approved.', ['request_id' => $request->id, 'type' => 'Leave'],
+                "request:{$request->id}:executive_recorded:{$userId}");
         }
     }
 
     /**
-     * Notify HR/Admin when CEO submits a self-approved request.
+     * Phase 4.1.D: a pending approval that has waited longer than the route allows.
+     *
+     * @param  array<string, mixed>  $data
      */
-    public function notifyHrOfCeoSubmission(LeaveRequest|PermissionRequest $request): void
+    public function notifyPendingReminder(int $companyId, int $userId, string $title, string $message, array $data, string $dedupeKey): bool
     {
-        $requestType = $request instanceof LeaveRequest ? 'Leave' : 'Permission';
-        $hrUsers = User::where('company_id', $request->company_id)
-            ->whereIn('role', [UserRole::Owner, UserRole::Admin])
-            ->get();
-
-        foreach ($hrUsers as $hrUser) {
-            $this->createNotification(
-                $request->company_id,
-                $hrUser->id,
-                'ceo_request_recorded',
-                "CEO {$requestType} Request Recorded",
-                "CEO {$request->employee->first_name} {$request->employee->last_name} submitted a {$requestType} request (auto-approved).",
-                ['request_id' => $request->id, 'uuid' => $request->uuid, 'type' => $requestType]
-            );
-        }
+        return $this->createNotification($companyId, $userId, 'approval_reminder', $title, $message, $data, $dedupeKey) !== null;
     }
 
     /**
      * Create a notification record.
+     *
+     * A de-duplication key makes the write idempotent: the same key for the same user is written once, and a
+     * concurrent duplicate that loses the race is dropped rather than failing the caller's transaction.
      *
      * @param  array<string, mixed>|null  $data
      */
@@ -209,15 +266,26 @@ class WorkflowNotificationService
         string $type,
         string $title,
         string $message,
-        ?array $data = null
-    ): Notification {
-        return Notification::create([
-            'company_id' => $companyId,
-            'user_id' => $userId,
-            'type' => $type,
-            'title' => $title,
-            'message' => $message,
-            'data' => $data,
-        ]);
+        ?array $data = null,
+        ?string $dedupeKey = null
+    ): ?Notification {
+        if ($dedupeKey !== null && Notification::withoutGlobalScopes()
+            ->where('company_id', $companyId)->where('user_id', $userId)->where('dedupe_key', $dedupeKey)->exists()) {
+            return null;
+        }
+
+        try {
+            return Notification::create([
+                'company_id' => $companyId,
+                'user_id' => $userId,
+                'type' => $type,
+                'title' => $title,
+                'message' => $message,
+                'data' => $data,
+                'dedupe_key' => $dedupeKey,
+            ]);
+        } catch (UniqueConstraintViolationException) {
+            return null;
+        }
     }
 }

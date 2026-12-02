@@ -3,6 +3,7 @@
 namespace App\Http\Resources\Api\V1;
 
 use App\Models\LeaveRequest;
+use App\Services\Workflow\RequestCancellation;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -42,6 +43,7 @@ class LeaveRequestResource extends JsonResource
             'is_late_submission' => $this->is_late_submission,
             'medical_certificate_path' => $this->medical_certificate_path,
             'status' => $this->status,
+            'actions' => RequestCancellation::actions($request->user(), $this->resource),
             'rejection_reason' => $this->rejection_reason,
             'is_implicit_approval' => $this->is_implicit_approval,
             'implicit_approval_reason' => $this->implicit_approval_reason,

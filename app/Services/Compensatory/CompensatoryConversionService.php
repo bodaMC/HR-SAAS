@@ -43,7 +43,7 @@ class CompensatoryConversionService
 
             // Target Annual Leave Allocation
             $annualType = LeaveType::where('company_id', $employee->company_id)
-                ->where('code', 'ANNUAL')
+                ->accountingCategory('ANNUAL')
                 ->firstOrFail();
 
             $allocation = LeaveAllocation::firstOrCreate(

@@ -270,7 +270,7 @@ class RbacService
         $def = Registry::systemRole($key);
         DB::table('roles')->insert([
             'uuid' => (string) Str::uuid(), 'company_id' => $company->id, 'key' => $key, 'name' => $def['name'], 'name_ar' => $def['name_ar'],
-            'description' => $def['description'], 'is_system' => true, 'is_protected' => true, 'created_at' => now(), 'updated_at' => now(),
+            'description' => $def['description'], 'is_system' => true, 'is_protected' => ($def['privileged'] ?? true), 'created_at' => now(), 'updated_at' => now(),
         ]);
         $role = Role::withoutGlobalScopes()->where('company_id', $company->id)->where('key', $key)->firstOrFail();
         $this->writePermissions($role, $def['permissions']);

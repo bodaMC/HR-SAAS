@@ -38,6 +38,7 @@ class LeaveRequest extends Model
     protected function casts(): array
     {
         return [
+            'balance_postings' => 'array',
             'start_date' => 'date',
             'end_date' => 'date',
             'calendar_days_count' => 'integer',

@@ -28,6 +28,7 @@ class ApprovalWorkflowStepResource extends JsonResource
             }),
             'status' => $this->status,
             'skipped_reason' => $this->skipped_reason,
+            'actioned_by_user_id' => $this->actioned_by_user_id,
             'actioned_by' => $this->whenLoaded('actionedBy', function () {
                 return $this->actionedBy ? [
                     'id' => $this->actionedBy->id,

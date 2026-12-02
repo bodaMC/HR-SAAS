@@ -18,6 +18,8 @@ class LeaveTypeResource extends JsonResource
             'uuid' => $this->uuid,
             'name' => $this->name,
             'code' => $this->code,
+            'accounting_category' => $this->accounting_category,
+            'effective_accounting_category' => $this->accountingCode(),
             'description' => $this->description,
             'unit' => $this->unit,
             'requires_approval' => $this->requires_approval,

@@ -19,9 +19,11 @@ class LeaveTypeController extends Controller
         protected AuditLogger $auditLogger
     ) {}
 
-    public function index(): AnonymousResourceCollection
+    public function index(Request $request): AnonymousResourceCollection
     {
-        $leaveTypes = LeaveType::where('is_active', true)->get();
+        // Everyone sees the active types they can request. Whoever manages the catalogue also sees the inactive ones.
+        $manager = $request->boolean('all') && $request->user()->can('create', LeaveType::class);
+        $leaveTypes = LeaveType::query()->when(! $manager, fn ($q) => $q->where('is_active', true))->orderBy('name')->get();
 
         return LeaveTypeResource::collection($leaveTypes);
     }
@@ -34,6 +36,7 @@ class LeaveTypeController extends Controller
 
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:100'],
+            'accounting_category' => ['nullable', Rule::in(['ANNUAL', 'CASUAL', 'SICK', 'OTHER'])],
             'code' => [
                 'required',
                 'string',
@@ -71,6 +74,7 @@ class LeaveTypeController extends Controller
 
         $validated = $request->validate([
             'name' => ['sometimes', 'required', 'string', 'max:100'],
+            'accounting_category' => ['sometimes', 'nullable', Rule::in(['ANNUAL', 'CASUAL', 'SICK', 'OTHER'])],
             'code' => [
                 'sometimes',
                 'required',

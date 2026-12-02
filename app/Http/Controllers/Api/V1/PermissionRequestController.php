@@ -11,11 +11,13 @@ use App\Http\Resources\Api\V1\PermissionRequestResource;
 use App\Models\Employee;
 use App\Models\PermissionMonthlyBalance;
 use App\Models\PermissionRequest;
+use App\Rbac\PermissionResolver;
 use App\Services\Audit\AuditLogger;
 use App\Services\Notification\WorkflowNotificationService;
 use App\Services\Permissions\PermissionAllowanceCalculator;
 use App\Services\Workflow\ApprovalWorkflowGenerator;
 use App\Services\Workflow\ApprovalWorkflowTransitionService;
+use App\Services\Workflow\RequestBalancePostings;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -40,9 +42,12 @@ class PermissionRequestController extends Controller
     public function index(Request $request): AnonymousResourceCollection
     {
         $user = $request->user();
-        $query = PermissionRequest::with(['employee', 'workflow.steps.approverEmployee']);
+        $query = PermissionRequest::with(['employee', 'project', 'workflow.steps.approverEmployee', 'workflow.steps.actionedBy']);
 
-        if ($user->role === UserRole::Owner || $user->role === UserRole::Admin) {
+        if ($request->boolean('mine')) {
+            // Phase 4.1.C: the requester's own list, whatever the caller's broader view permission allows.
+            $query->where('employee_id', $user->employee?->id ?? 0);
+        } elseif (PermissionResolver::has($user, 'requests.view')) {
             if ($request->filled('employee_id')) {
                 $query->where('employee_id', $request->integer('employee_id'));
             }
@@ -117,15 +122,16 @@ class PermissionRequestController extends Controller
         $user = $request->user();
         $employee = null;
 
-        if (($user->role === UserRole::Owner || $user->role === UserRole::Admin) && $request->filled('employee_id')) {
-            $employee = Employee::find($request->integer('employee_id'));
+        if ($request->filled('employee_id') && $request->integer('employee_id') !== $user->employee?->id) {
+            abort_unless(PermissionResolver::has($user, 'requests.submit_on_behalf'), 403);
+            $employee = Employee::where('company_id', $user->company_id)->findOrFail($request->integer('employee_id'));
         } else {
             $employee = $user->employee;
         }
 
         if (! $employee) {
             throw ValidationException::withMessages([
-                'employee_id' => ['User does not have an associated employee record.'],
+                'employee_id' => [__('approvals.no_employee_record')],
             ]);
         }
 
@@ -140,6 +146,7 @@ class PermissionRequestController extends Controller
             $permReq = PermissionRequest::create([
                 'company_id' => $employee->company_id,
                 'employee_id' => $employee->id,
+                'project_id' => $request->filled('project_id') ? $request->integer('project_id') : null,
                 'type' => $type,
                 'date' => $date->toDateString(),
                 'start_time' => $request->input('start_time'),
@@ -149,9 +156,10 @@ class PermissionRequestController extends Controller
                 'status' => 'pending',
             ]);
 
+            $postings = [];
             // Reserve pending normal allowance if applicable
             if ($type === 'normal') {
-                $balance = PermissionMonthlyBalance::firstOrCreate(
+                $balance = PermissionMonthlyBalance::lockForUpdate()->firstOrCreate(
                     [
                         'company_id' => $employee->company_id,
                         'employee_id' => $employee->id,
@@ -167,22 +175,19 @@ class PermissionRequestController extends Controller
                     ]
                 );
                 $balance->normal_pending_hours += $durationHours;
-                $balance->save();
+                $postings[] = RequestBalancePostings::save($balance);
             }
+
+            $permReq->balance_postings = $postings;
+            $permReq->save();
 
             // Generate Workflow
-            $workflow = $this->workflowGenerator->generateForPermission($permReq);
+            $this->workflowGenerator->generateForPermission($permReq, $request->user(), $this->routingContext($request));
+            $this->notificationService->notifyRequestSubmitted($permReq);
 
-            if ($workflow->status === 'approved') {
-                $this->transitionService->finalizeRequestApproval($permReq, auth()->user());
-                $this->notificationService->notifyHrOfCeoSubmission($permReq);
-            } else {
-                $this->notificationService->notifyRequestSubmitted($permReq);
-            }
+            $this->auditLogger->record('create_permission_request', $permReq, null, $permReq->toArray(), $request->user());
 
-            $this->auditLogger->log('create_permission_request', $permReq, null, $permReq->toArray());
-
-            return $permReq->fresh(['employee', 'workflow.steps.approverEmployee']);
+            return $permReq->fresh(['employee', 'project', 'workflow.steps.approverEmployee']);
         });
 
         return (new PermissionRequestResource($permissionRequest))
@@ -199,7 +204,14 @@ class PermissionRequestController extends Controller
 
         $permissionRequest->load(['employee', 'workflow.steps.approverEmployee', 'workflow.steps.actionedBy']);
 
-        return new PermissionRequestResource($permissionRequest);
+        $resource = new PermissionRequestResource($permissionRequest);
+        $workflow = $permissionRequest->workflow;
+        if ($workflow?->status === 'pending' && (PermissionResolver::has(request()->user(), 'requests.resolve') || PermissionResolver::has(request()->user(), 'requests.reroute'))) {
+            $step = $workflow->steps->firstWhere('step_order', $workflow->current_step_order);
+            $resource->additional(['meta' => ['approval_requires_resolution' => $step && $this->transitionService->requiresResolution($workflow, $step, $permissionRequest)]]);
+        }
+
+        return $resource;
     }
 
     /**
@@ -207,18 +219,8 @@ class PermissionRequestController extends Controller
      */
     public function approve(ActionPermissionRequestRequest $request, PermissionRequest $permissionRequest): JsonResponse
     {
-        $this->authorize('actionStep', $permissionRequest);
-
-        $workflow = $permissionRequest->workflow;
-        if (! $workflow) {
-            throw new \RuntimeException('No active workflow found for this request.');
-        }
-
-        $oldStatus = $permissionRequest->status;
-        $this->transitionService->approveStep($workflow, $request->user(), $request->input('comments'));
-
+        $this->decide($request, $permissionRequest, 'approved');
         $permissionRequest->refresh();
-        $this->auditLogger->log('approve_permission_step', $permissionRequest, ['status' => $oldStatus], ['status' => $permissionRequest->status]);
 
         return response()->json([
             'message' => 'Permission request step approved.',
@@ -231,19 +233,8 @@ class PermissionRequestController extends Controller
      */
     public function reject(ActionPermissionRequestRequest $request, PermissionRequest $permissionRequest): JsonResponse
     {
-        $this->authorize('actionStep', $permissionRequest);
-
-        $reason = $request->input('rejection_reason', $request->input('comments', 'Rejected by approver.'));
-        $workflow = $permissionRequest->workflow;
-        if (! $workflow) {
-            throw new \RuntimeException('No active workflow found for this request.');
-        }
-
-        $oldStatus = $permissionRequest->status;
-        $this->transitionService->rejectStep($workflow, $request->user(), $reason);
-
+        $this->decide($request, $permissionRequest, 'rejected');
         $permissionRequest->refresh();
-        $this->auditLogger->log('reject_permission_request', $permissionRequest, ['status' => $oldStatus], ['status' => 'rejected', 'reason' => $reason]);
 
         return response()->json([
             'message' => 'Permission request rejected.',
@@ -251,27 +242,64 @@ class PermissionRequestController extends Controller
         ]);
     }
 
+    private function decide(ActionPermissionRequestRequest $request, PermissionRequest $permissionRequest, string $decision): void
+    {
+        $exceptional = $request->boolean('exceptional');
+        $this->authorize($exceptional ? 'intervene' : 'actionStep', $permissionRequest);
+        $workflow = $permissionRequest->workflow;
+        $step = $workflow?->currentStep();
+        if (! $request->filled('step_id') && $workflow?->steps()->where('actioned_by_user_id', $request->user()->id)->exists()) {
+            abort(409, 'Select the current approval step.');
+        }
+        abort_unless($step && (! $request->filled('step_id') || $request->integer('step_id') === $step->id), 409);
+        $reason = $decision === 'rejected' ? $request->input('rejection_reason') ?? $request->input('comments') : $request->input('comments');
+        $this->transitionService->decide($step, $request->user(), $decision, $reason, $exceptional);
+    }
+
     /**
-     * Cancel pending permission request.
+     * Phase 4.1.B: the alternative approvers named at submission. A permission request has no substitute.
+     *
+     * @return array{alternatives: array<int, int>}
      */
-    public function cancel(PermissionRequest $permissionRequest): JsonResponse
+    private function routingContext(Request $request): array
+    {
+        $alternatives = [];
+        foreach ((array) $request->input('alternative_approvers', []) as $choice) {
+            if (is_array($choice) && isset($choice['step_order'], $choice['employee_id'])) {
+                $alternatives[(int) $choice['step_order']] = (int) $choice['employee_id'];
+            }
+        }
+
+        return ['alternatives' => $alternatives];
+    }
+
+    public function reassign(Request $request, PermissionRequest $permissionRequest): JsonResponse
+    {
+        abort_unless(PermissionResolver::has($request->user(), 'requests.resolve') || PermissionResolver::has($request->user(), 'requests.reroute'), 403);
+        $data = $request->validate(['step_id' => ['required', 'integer'], 'approver_employee_id' => ['required', 'integer'], 'reason' => ['nullable', 'string', 'max:1000']]);
+        $step = $permissionRequest->workflow?->currentStep();
+        abort_unless($step && $step->id === (int) $data['step_id'], 409);
+        $this->transitionService->reassign($step, $request->user(), (int) $data['approver_employee_id'], $data['reason'] ?? null);
+
+        return response()->json(['message' => 'Approval step reassigned.']);
+    }
+
+    public function cancel(Request $request, PermissionRequest $permissionRequest): JsonResponse
     {
         $this->authorize('cancel', $permissionRequest);
-
-        DB::transaction(function () use ($permissionRequest) {
-            $this->transitionService->revertPendingBalances($permissionRequest);
-
-            $permissionRequest->status = 'cancelled';
-            $permissionRequest->save();
-
-            if ($permissionRequest->workflow) {
-                $permissionRequest->workflow->status = 'cancelled';
-                $permissionRequest->workflow->save();
-                $permissionRequest->workflow->steps()->where('status', 'pending')->update(['status' => 'cancelled']);
-            }
-
-            $this->auditLogger->log('cancel_permission_request', $permissionRequest, ['status' => 'pending'], ['status' => 'cancelled']);
-        });
+        $data = $request->validate(['reason' => ['nullable', 'string', 'max:1000'],
+            'balance_resolution' => ['sometimes', 'in:no_usage,already_settled,verified_usage'],
+            'usage' => ['required_if:balance_resolution,verified_usage', 'prohibited_unless:balance_resolution,verified_usage', 'array', 'min:1', 'max:3'],
+            'usage.*' => ['array:bucket,id,changes,amount'],
+            'usage.*.bucket' => ['required', 'string', 'distinct:strict'],
+            'usage.*.id' => ['required', 'integer', 'min:1'],
+            // Phase 4.1 correction: either the internal counters, or the documented amount in hundredths.
+            'usage.*.changes' => ['required_without:usage.*.amount', 'array', 'max:3'],
+            'usage.*.changes.*' => ['required', 'integer', 'min:1'],
+            'usage.*.amount' => ['required_without:usage.*.changes', 'integer', 'min:1'],
+            'evidence' => ['required_with:balance_resolution', 'string', 'min:10', 'max:1000'],
+        ]);
+        $this->transitionService->cancel($permissionRequest, $request->user(), $data['reason'] ?? null, $data['balance_resolution'] ?? null, $data['evidence'] ?? null, $data['usage'] ?? []);
 
         return response()->json([
             'message' => 'Permission request cancelled successfully.',

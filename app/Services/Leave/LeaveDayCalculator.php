@@ -27,13 +27,13 @@ class LeaveDayCalculator
         }
 
         // Sick leave counts ALL calendar days (including Fri, Sat, Holidays)
-        if ($type->code === 'SICK') {
+        if ($type->accountingCode() === 'SICK') {
             return (float) ($start->diffInDays($end) + 1);
         }
 
         $totalCalendarDays = $start->diffInDays($end) + 1;
         // Saturday is counted for Annual Leave ONLY IF total calendar duration > 5 days
-        $countSaturday = ($type->code === 'ANNUAL' && $totalCalendarDays > 5);
+        $countSaturday = ($type->accountingCode() === 'ANNUAL' && $totalCalendarDays > 5);
 
         // Fetch company holidays in range
         $holidays = CompanyHoliday::where('company_id', $company->id)

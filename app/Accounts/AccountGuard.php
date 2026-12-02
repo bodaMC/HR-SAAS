@@ -34,12 +34,19 @@ final class AccountGuard
             ->where('r.key', Registry::SYSTEM_ADMIN)->exists();
     }
 
+    /** System roles that carry only an ordinary working permission, so holding one does not protect the account. @return list<string> */
+    public static function ordinarySystemRoleKeys(): array
+    {
+        return array_values(array_keys(array_filter(config('rbac.system_roles'), fn ($def) => ($def['privileged'] ?? true) === false)));
+    }
+
     /** @return list<string> keys of system / protected roles the account holds */
     public static function protectedRoleKeys(User $user): array
     {
         return DB::table('user_roles as ur')->join('roles as r', 'r.id', '=', 'ur.role_id')
             ->where('ur.user_id', $user->id)->where('ur.company_id', $user->company_id)
             ->where(fn ($q) => $q->where('r.is_system', true)->orWhere('r.is_protected', true))
+            ->whereNotIn('r.key', self::ordinarySystemRoleKeys())
             ->orderBy('r.key')->pluck('r.key')->all();
     }
 

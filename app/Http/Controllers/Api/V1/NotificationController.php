@@ -17,7 +17,10 @@ class NotificationController extends Controller
             ->latest('created_at')
             ->paginate(25);
 
-        return NotificationResource::collection($notifications);
+        // The unread total of the whole inbox, not only of the page the bell shows.
+        $unread = Notification::where('user_id', $request->user()->id)->whereNull('read_at')->count();
+
+        return NotificationResource::collection($notifications)->additional(['unread_count' => $unread]);
     }
 
     public function markAsRead(Request $request, Notification $notification): JsonResponse

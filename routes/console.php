@@ -10,3 +10,6 @@ Artisan::command('inspire', function () {
 
 // Phase 3.4: release placements of assignments whose end date has passed (idempotent; writes also do this per employee under the tenant lock).
 Schedule::command('org:expire-assignments')->dailyAt('00:10')->withoutOverlapping();
+
+// Phase 4.1.D: reminders for pending approvals, driven by each tenant's configured route. Notifications only.
+Schedule::command('approvals:send-reminders')->hourly()->withoutOverlapping();

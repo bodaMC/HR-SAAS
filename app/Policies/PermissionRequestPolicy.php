@@ -2,9 +2,13 @@
 
 namespace App\Policies;
 
+use App\Approval\ApprovalStepSource;
 use App\Enums\UserRole;
+use App\Models\ApprovalWorkflowStep;
 use App\Models\PermissionRequest;
 use App\Models\User;
+use App\Rbac\PermissionResolver;
+use App\Services\Workflow\RequestCancellation;
 
 class PermissionRequestPolicy
 {
@@ -19,7 +23,7 @@ class PermissionRequestPolicy
             return false;
         }
 
-        if ($user->role === UserRole::Owner || $user->role === UserRole::Admin) {
+        if (PermissionResolver::has($user, 'requests.view')) {
             return true;
         }
 
@@ -48,45 +52,30 @@ class PermissionRequestPolicy
 
     public function actionStep(User $user, PermissionRequest $permissionRequest): bool
     {
-        if ($user->company_id !== $permissionRequest->company_id) {
-            return false;
-        }
+        $step = $permissionRequest->workflow?->currentStep();
 
-        if ($permissionRequest->status !== 'pending') {
-            return false;
-        }
+        return $user->company_id === $permissionRequest->company_id
+            && $permissionRequest->employee?->user_id !== $user->id
+            && $step?->approverEmployee?->user_id === $user->id
+            && ($this->mayApproveWithoutPermission($step) || PermissionResolver::has($user, 'requests.approve_assigned'));
+    }
 
-        if ($user->role === UserRole::Owner || $user->role === UserRole::Admin) {
-            return true;
-        }
+    /**
+     * Phase 4.1.B: a substitute approves as a colleague covering the requester's duties, so the assigned
+     * substitute does not need the approval permission. Every other approver does.
+     */
+    private function mayApproveWithoutPermission(?ApprovalWorkflowStep $step): bool
+    {
+        return $step !== null && ApprovalStepSource::permissionExempt((string) $step->role_type);
+    }
 
-        $userEmployee = $user->employee;
-        if (! $userEmployee) {
-            return false;
-        }
-
-        $currentStep = $permissionRequest->workflow?->currentStep();
-        if (! $currentStep || $currentStep->status !== 'pending') {
-            return false;
-        }
-
-        return $currentStep->approver_employee_id === $userEmployee->id;
+    public function intervene(User $user, PermissionRequest $permissionRequest): bool
+    {
+        return $user->company_id === $permissionRequest->company_id && PermissionResolver::has($user, 'requests.intervene');
     }
 
     public function cancel(User $user, PermissionRequest $permissionRequest): bool
     {
-        if ($user->company_id !== $permissionRequest->company_id) {
-            return false;
-        }
-
-        if ($permissionRequest->status !== 'pending') {
-            return false;
-        }
-
-        if ($user->role === UserRole::Owner || $user->role === UserRole::Admin) {
-            return true;
-        }
-
-        return $permissionRequest->employee?->user_id === $user->id;
+        return RequestCancellation::allowed($user, $permissionRequest, true);
     }
 }

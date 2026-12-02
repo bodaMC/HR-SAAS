@@ -33,7 +33,7 @@ class YearEndProcessor
             ->get();
 
         $annualType = LeaveType::where('company_id', $company->id)
-            ->where('code', 'ANNUAL')
+            ->accountingCategory('ANNUAL')
             ->first();
 
         if (! $annualType) {

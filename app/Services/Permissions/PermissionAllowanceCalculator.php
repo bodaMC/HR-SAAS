@@ -135,13 +135,13 @@ class PermissionAllowanceCalculator
         // 1. Minimum duration check
         if ($type === 'normal' && $durationHours < self::MINIMUM_NORMAL_PERMISSION_HOURS) {
             throw ValidationException::withMessages([
-                'duration_hours' => ['Normal permissions require a minimum of '.self::MINIMUM_NORMAL_PERMISSION_HOURS.' hour(s).'],
+                'duration_hours' => [__('approvals.permission_min_normal')],
             ]);
         }
 
         if (in_array($type, ['deduction', 'compensatory']) && $durationHours < self::MINIMUM_DEDUCTION_OR_COMPENSATORY_HOURS) {
             throw ValidationException::withMessages([
-                'duration_hours' => ["Permission of type '{$type}' requires a minimum of ".self::MINIMUM_DEDUCTION_OR_COMPENSATORY_HOURS.' hour(s).'],
+                'duration_hours' => [__('approvals.permission_min_other')],
             ]);
         }
 
@@ -157,7 +157,7 @@ class PermissionAllowanceCalculator
             if (($usedAndPending + $durationHours) > self::NORMAL_MONTHLY_ALLOWANCE_HOURS) {
                 $remaining = max(0.0, self::NORMAL_MONTHLY_ALLOWANCE_HOURS - $usedAndPending);
                 throw ValidationException::withMessages([
-                    'duration_hours' => ["Insufficient normal permission allowance. Remaining this month: {$remaining}h."],
+                    'duration_hours' => [__('approvals.permission_allowance_exceeded')],
                 ]);
             }
         }
@@ -172,7 +172,7 @@ class PermissionAllowanceCalculator
 
             if ($durationHours > $available) {
                 throw ValidationException::withMessages([
-                    'duration_hours' => ["Insufficient compensatory balance. Available: {$available}h."],
+                    'duration_hours' => [__('approvals.compensatory_balance_insufficient')],
                 ]);
             }
         }
@@ -181,14 +181,14 @@ class PermissionAllowanceCalculator
         $maxDuration = $this->getMaxDailyPermissionDuration($employee->company, $date);
         if ($durationHours > $maxDuration) {
             throw ValidationException::withMessages([
-                'duration_hours' => ["Permission duration cannot exceed 50% of the working day ({$maxDuration}h on this date)."],
+                'duration_hours' => [__('approvals.permission_exceeds_half_day')],
             ]);
         }
 
         // 5. Ramadan rule
         if (! $this->validateRamadanPermission($employee, $date, $durationHours)) {
             throw ValidationException::withMessages([
-                'date' => ['Permissions are not allowed during Ramadan, or the 2-hour Ramadan cross-month cap would be exceeded.'],
+                'date' => [__('approvals.permission_ramadan')],
             ]);
         }
     }

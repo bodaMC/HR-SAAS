@@ -15,6 +15,7 @@ class ApprovalWorkflow extends Model
     use BelongsToCompany, HasFactory;
 
     protected $fillable = [
+        'submitted_by_user_id',
         'approvable_type',
         'approvable_id',
         'status',

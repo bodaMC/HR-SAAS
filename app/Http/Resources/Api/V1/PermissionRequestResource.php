@@ -3,6 +3,7 @@
 namespace App\Http\Resources\Api\V1;
 
 use App\Models\PermissionRequest;
+use App\Services\Workflow\RequestCancellation;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -25,6 +26,10 @@ class PermissionRequestResource extends JsonResource
                     'last_name' => $this->employee->last_name,
                 ];
             }),
+            'project' => $this->whenLoaded('project', fn () => $this->project ? [
+                'id' => $this->project->id,
+                'name' => $this->project->name,
+            ] : null),
             'type' => $this->type,
             'date' => $this->date?->format('Y-m-d'),
             'start_time' => $this->start_time,
@@ -33,6 +38,7 @@ class PermissionRequestResource extends JsonResource
             'reason' => $this->reason,
             'is_late_submission' => $this->is_late_submission,
             'status' => $this->status,
+            'actions' => RequestCancellation::actions($request->user(), $this->resource),
             'rejection_reason' => $this->rejection_reason,
             'is_implicit_approval' => $this->is_implicit_approval,
             'final_actioned_at' => $this->final_actioned_at?->toISOString(),

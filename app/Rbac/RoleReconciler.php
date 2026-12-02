@@ -40,8 +40,18 @@ class RoleReconciler
             DB::transaction(function () use ($company, $dryRun, &$report) {
                 Company::withoutGlobalScopes()->whereKey($company->id)->lockForUpdate()->first();
                 PermissionResolver::flush();
-                foreach (['hr_administrator', Registry::SYSTEM_ADMIN] as $key) {
+                foreach (['hr_administrator', 'request_approver', Registry::SYSTEM_ADMIN] as $key) {
                     $role = Role::withoutGlobalScopes()->where('company_id', $company->id)->where('key', $key)->where('is_system', true)->first();
+                    if (! $role && $key === 'request_approver') {
+                        // The ready-made approver role is added to tenants created before it existed. It grants
+                        // nobody anything until an administrator assigns it.
+                        $report['roles'][] = ['role' => $key, 'add' => Registry::systemRole($key)['permissions'], 'remove' => [], 'delegations_add' => [], 'delegations_remove' => [], 'changed' => true, 'created' => true];
+                        if (! $dryRun) {
+                            app(RbacService::class)->ensureSystemRoles($company, $key);
+                        }
+
+                        continue;
+                    }
                     if (! $role) {
                         continue;
                     }

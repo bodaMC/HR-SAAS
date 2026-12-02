@@ -3,8 +3,11 @@
 use App\Http\Controllers\Api\V1\Access\AccessUserController;
 use App\Http\Controllers\Api\V1\Access\RoleController;
 use App\Http\Controllers\Api\V1\AccountController;
+use App\Http\Controllers\Api\V1\ApprovalInboxController;
+use App\Http\Controllers\Api\V1\ApprovalRouteController;
 use App\Http\Controllers\Api\V1\AuditLogController;
 use App\Http\Controllers\Api\V1\Auth\AuthController;
+use App\Http\Controllers\Api\V1\BalanceReconciliationController;
 use App\Http\Controllers\Api\V1\CompanyHolidayController;
 use App\Http\Controllers\Api\V1\CompanyWorkScheduleController;
 use App\Http\Controllers\Api\V1\CompensatoryTimeController;
@@ -193,13 +196,28 @@ Route::prefix('v1')->group(function () {
         Route::get('leave-allocations/{leaveAllocation}', [LeaveAllocationController::class, 'show']);
         Route::post('leave-allocations/calculate-statutory', [LeaveAllocationController::class, 'calculateStatutory']);
 
+        // Phase 4.1.B — Approval routes (configuration, organization preview, submission preview)
+        Route::get('approval-routes', [ApprovalRouteController::class, 'index']);
+        Route::get('approval-routes/suggest', [ApprovalRouteController::class, 'suggest']);
+        Route::get('approval-routes/employees', [ApprovalRouteController::class, 'searchEmployees']);
+        Route::put('approval-routes/{requestType}', [ApprovalRouteController::class, 'save']);
+        Route::get('routing-preview', [ApprovalRouteController::class, 'preview']);
+        Route::get('approver-candidates', [ApprovalRouteController::class, 'candidates']);
+
+        // Phase 4.1.C — Approval Center and HR request lists
+        Route::get('approvals', [ApprovalInboxController::class, 'index']);
+        Route::get('balance-reconciliation', [BalanceReconciliationController::class, 'index']);
+
         // Phase 8 — Leave Requests
+        Route::post('approval-workflows/{workflow}/resolve-legacy', [LeaveRequestController::class, 'resolveLegacy'])->whereNumber('workflow');
+        Route::put('approval-workflows/executive-leave/{position}', [LeaveRequestController::class, 'configureExecutiveLeave'])->whereNumber('position');
         Route::get('leave-requests', [LeaveRequestController::class, 'index']);
         Route::post('leave-requests', [LeaveRequestController::class, 'store']);
         Route::get('leave-requests/{leaveRequest}', [LeaveRequestController::class, 'show']);
         Route::post('leave-requests/{leaveRequest}/approve', [LeaveRequestController::class, 'approve']);
         Route::post('leave-requests/{leaveRequest}/reject', [LeaveRequestController::class, 'reject']);
         Route::post('leave-requests/{leaveRequest}/cancel', [LeaveRequestController::class, 'cancel']);
+        Route::post('leave-requests/{leaveRequest}/reassign', [LeaveRequestController::class, 'reassign']);
 
         // Phase 8 — Permission Requests
         Route::get('permission-requests', [PermissionRequestController::class, 'index']);
@@ -208,6 +226,7 @@ Route::prefix('v1')->group(function () {
         Route::post('permission-requests/{permissionRequest}/approve', [PermissionRequestController::class, 'approve']);
         Route::post('permission-requests/{permissionRequest}/reject', [PermissionRequestController::class, 'reject']);
         Route::post('permission-requests/{permissionRequest}/cancel', [PermissionRequestController::class, 'cancel']);
+        Route::post('permission-requests/{permissionRequest}/reassign', [PermissionRequestController::class, 'reassign']);
         Route::get('permission-balance', [PermissionRequestController::class, 'getBalance']);
 
         // Phase 8 — Compensatory Time

@@ -2,176 +2,261 @@
 
 namespace App\Services\Workflow;
 
+use App\Approval\ApprovalRequestType;
+use App\Approval\ApprovalRouteContext;
+use App\Approval\ApprovalRouteResolver;
+use App\Approval\ProjectRouting;
+use App\Approval\RouteGovernance;
 use App\Models\ApprovalWorkflow;
 use App\Models\ApprovalWorkflowStep;
+use App\Models\Company;
 use App\Models\Employee;
 use App\Models\LeaveRequest;
 use App\Models\PermissionRequest;
-use App\Services\Notification\WorkflowNotificationService;
-use Carbon\Carbon;
+use App\Models\Project;
+use App\Models\User;
+use App\Organization\OrgReadModel;
+use App\Organization\OrgService;
+use App\Rbac\PermissionResolver;
+use App\Services\Audit\AuditLogger;
+use App\Tenancy\TenantContext;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class ApprovalWorkflowGenerator
 {
     public function __construct(
-        protected WorkflowNotificationService $notificationService
+        private AuditLogger $audit,
+        private ApprovalRouteResolver $resolver,
+        private ProjectRouting $projectRouting
     ) {}
 
     /**
-     * Generate dynamic approval workflow for a LeaveRequest.
+     * Generate the approval workflow for a LeaveRequest.
+     *
+     * A tenant with a configured route for leave gets that route. A tenant without one keeps the previous
+     * hardcoded routing, so nothing changes for a tenant that has not configured anything.
+     *
+     * @param  array{alternatives?: array<int, int>, substitute_employee_id?: int|null}  $routing
      */
-    public function generateForLeave(LeaveRequest $request): ApprovalWorkflow
+    public function generateForLeave(LeaveRequest $request, User $actor, bool $executiveRecording = false, array $routing = []): ApprovalWorkflow
     {
-        return DB::transaction(function () use ($request) {
+        return DB::transaction(function () use ($request, $actor, $executiveRecording, $routing) {
             $employee = $request->employee;
             $company = $request->company;
-            $startDate = $request->start_date;
+            $this->authorizeSubmission($request, $actor);
+            if ($executiveRecording) {
+                abort_unless($employee->user_id !== $actor->id && PermissionResolver::has($actor, 'requests.submit_on_behalf'), 403);
+                abort_unless(OrgReadModel::effective($actor->company_id)
+                    ->where('employee_id', $employee->id)->where('type', 'primary')
+                    ->whereHas('position', fn ($q) => $q->where('status', 'active')->where('executive_leave_recording', true))->exists(), 422, 'This employee does not hold a designated executive position.');
 
-            // 1. CEO Leave: Auto-approved immediately
-            if ($employee->is_ceo) {
-                return $this->createAutoApprovedWorkflow($request, 'CEO leave is automatically approved.');
+                return $this->createAutoApprovedWorkflow($request, $actor);
             }
 
-            $stepsData = [];
-
-            // 2. HOD Leave: HOD -> CEO
-            if ($employee->is_hod) {
-                $stepsData[] = [
-                    'role_type' => 'ceo',
-                    'approver_employee_id' => $company->ceo_employee_id,
-                ];
-            }
-            // 3. Team Leader Leave: TL -> HOD -> (Project Engineer if project) -> CEO
-            elseif ($employee->is_team_leader) {
-                $hodId = $employee->department?->hod_employee_id;
-                if ($hodId && $hodId !== $employee->id) {
-                    $stepsData[] = [
-                        'role_type' => 'hod',
-                        'approver_employee_id' => $hodId,
-                    ];
-                }
-
-                if ($request->project_id && $request->project?->project_engineer_id) {
-                    $peId = $request->project->project_engineer_id;
-                    if ($peId !== $employee->id) {
-                        $stepsData[] = [
-                            'role_type' => 'project_engineer',
-                            'approver_employee_id' => $peId,
-                        ];
-                    }
-                }
-
-                $stepsData[] = [
-                    'role_type' => 'ceo',
-                    'approver_employee_id' => $company->ceo_employee_id,
-                ];
-            }
-            // 4. Regular Employee Leave: Employee -> Team Leader -> (Project Engineer if project) -> CEO
-            else {
-                $tlId = $employee->team_leader_id ?? $employee->manager_id;
-                if ($tlId && $tlId !== $employee->id) {
-                    $stepsData[] = [
-                        'role_type' => 'team_leader',
-                        'approver_employee_id' => $tlId,
-                    ];
-                }
-
-                if ($request->project_id && $request->project?->project_engineer_id) {
-                    $peId = $request->project->project_engineer_id;
-                    if ($peId !== $employee->id && $peId !== $tlId) {
-                        $stepsData[] = [
-                            'role_type' => 'project_engineer',
-                            'approver_employee_id' => $peId,
-                        ];
-                    }
-                }
-
-                $stepsData[] = [
-                    'role_type' => 'ceo',
-                    'approver_employee_id' => $company->ceo_employee_id,
-                ];
+            $projectId = $request->project_id ? (int) $request->project_id : null;
+            $date = $request->start_date?->toDateString();
+            $projectIssue = $this->projectRouting->issueFor($employee, $projectId, $date);
+            if ($projectIssue !== null) {
+                throw ValidationException::withMessages(['project_id' => [__('approvals.'.$projectIssue)]]);
             }
 
-            return $this->buildWorkflow($request, $stepsData, $startDate);
+            $stepsData = $this->configuredSteps(
+                ApprovalRequestType::LEAVE,
+                $request->company_id,
+                $employee,
+                $projectId,
+                $routing,
+                $date,
+            );
+
+            return $this->buildWorkflow($request, $stepsData, $actor);
         });
     }
 
     /**
-     * Generate dynamic approval workflow for a PermissionRequest (Project Engineer excluded).
+     * Generate the approval workflow for a PermissionRequest (Project Engineer excluded in the previous routing).
+     *
+     * @param  array{alternatives?: array<int, int>, substitute_employee_id?: int|null}  $routing
      */
-    public function generateForPermission(PermissionRequest $request): ApprovalWorkflow
+    public function generateForPermission(PermissionRequest $request, User $actor, array $routing = []): ApprovalWorkflow
     {
-        return DB::transaction(function () use ($request) {
+        return DB::transaction(function () use ($request, $actor, $routing) {
             $employee = $request->employee;
             $company = $request->company;
-            $date = $request->date;
-
-            // 1. CEO Permission: Auto-approved immediately
-            if ($employee->is_ceo) {
-                return $this->createAutoApprovedWorkflow($request, 'CEO permission is automatically approved.');
+            $this->authorizeSubmission($request, $actor);
+            $projectId = $request->project_id ? (int) $request->project_id : null;
+            $date = $request->date?->toDateString();
+            $projectIssue = $this->projectRouting->issueFor($employee, $projectId, $date);
+            if ($projectIssue !== null) {
+                throw ValidationException::withMessages(['project_id' => [__('approvals.'.$projectIssue)]]);
             }
 
-            $stepsData = [];
+            $stepsData = $this->configuredSteps(
+                ApprovalRequestType::PERMISSION,
+                $request->company_id,
+                $employee,
+                $projectId,
+                $routing,
+                $date,
+            );
 
-            // 2. HOD: HOD -> CEO
-            if ($employee->is_hod) {
-                $stepsData[] = [
-                    'role_type' => 'ceo',
-                    'approver_employee_id' => $company->ceo_employee_id,
-                ];
-            }
-            // 3. Team Leader: TL -> HOD -> CEO
-            elseif ($employee->is_team_leader) {
-                $hodId = $employee->department?->hod_employee_id;
-                if ($hodId && $hodId !== $employee->id) {
-                    $stepsData[] = [
-                        'role_type' => 'hod',
-                        'approver_employee_id' => $hodId,
-                    ];
-                }
-                $stepsData[] = [
-                    'role_type' => 'ceo',
-                    'approver_employee_id' => $company->ceo_employee_id,
-                ];
-            }
-            // 4. Regular Employee: Employee -> Team Leader -> HOD -> CEO
-            else {
-                $tlId = $employee->team_leader_id ?? $employee->manager_id;
-                if ($tlId && $tlId !== $employee->id) {
-                    $stepsData[] = [
-                        'role_type' => 'team_leader',
-                        'approver_employee_id' => $tlId,
-                    ];
-                }
-
-                $hodId = $employee->department?->hod_employee_id;
-                if ($hodId && $hodId !== $employee->id && $hodId !== $tlId) {
-                    $stepsData[] = [
-                        'role_type' => 'hod',
-                        'approver_employee_id' => $hodId,
-                    ];
-                }
-
-                $stepsData[] = [
-                    'role_type' => 'ceo',
-                    'approver_employee_id' => $company->ceo_employee_id,
-                ];
-            }
-
-            return $this->buildWorkflow($request, $stepsData, $date);
+            return $this->buildWorkflow($request, $stepsData, $actor);
         });
     }
 
     /**
-     * Build workflow records and process absent approver skipping.
+     * The steps of the route this submission uses: the tenant's saved route, or the approved default when the
+     * tenant saved none. Every route, old or new, passes RouteGovernance before anything is created.
+     *
+     * @param  array{alternatives?: array<int, int>, substitute_employee_id?: int|null}  $routing
+     * @return list<array{role_type: string, approver_employee_id: int|null}>
+     */
+    private function configuredSteps(string $requestType, int $companyId, Employee $employee, ?int $projectId, array $routing, ?string $date): array
+    {
+        $date ??= OrgService::today($companyId);
+
+        // Project-Based Routing: an employee with an eligible active project must name one, whether or not the
+        // tenant configured a route, so no routing path can skip the project.
+        if ($projectId === null && $this->projectRouting->projectApprovalMandatory($employee, $requestType, $date)) {
+            throw ValidationException::withMessages(['project_id' => [__('approvals.missing_project')]]);
+        }
+
+        $route = RouteGovernance::effectiveRoute($this->projectRouting, $employee, $requestType);
+
+        $context = new ApprovalRouteContext(
+            companyId: $companyId,
+            requestType: $requestType,
+            employee: $employee,
+            projectId: $projectId,
+            substituteEmployeeId: isset($routing['substitute_employee_id']) ? (int) $routing['substitute_employee_id'] : null,
+            alternatives: $routing['alternatives'] ?? [],
+            date: $date,
+        );
+
+        $resolved = $this->resolver->resolve($route, $context);
+
+        if ($resolved['stale_alternatives'] !== []) {
+            throw ValidationException::withMessages([
+                'alternative_approvers' => [__('approvals.route_changed')],
+            ]);
+        }
+        if ($resolved['invalid_alternatives'] !== []) {
+            throw ValidationException::withMessages([
+                'alternative_approvers' => [__('approvals.alternative_ineligible')],
+            ]);
+        }
+
+        $issue = RouteGovernance::issue($requestType, $resolved, $context, $this->projectRouting);
+        if ($issue !== null) {
+            throw ValidationException::withMessages([$issue === RouteGovernance::PROJECT_APPROVAL_REQUIRED ? 'project_id' : 'route' => [__('approvals.'.$issue)]]);
+        }
+
+        if ($resolved['steps'] === []) {
+            // Nothing in the route applies to this submission. It must still be approved by someone: an
+            // unresolved step keeps it with HR rather than approving it automatically.
+            return [['role_type' => 'hr_resolution', 'approver_employee_id' => null]];
+        }
+
+        return array_map(fn (array $step) => [
+            'role_type' => $step['source'],
+            'approver_employee_id' => $step['approver_employee_id'],
+        ], $resolved['steps']);
+    }
+
+    /**
+     * The previous hardcoded leave routing, kept for tenants without a configured route.
+     *
+     * @return list<array{role_type: string, approver_employee_id: int|null}>
+     */
+    public function legacyLeaveSteps(Employee $employee, ?Project $project, ?Company $company): array
+    {
+        $stepsData = [];
+        $ceoId = $company?->ceo_employee_id;
+
+        // 2. HOD Leave: HOD -> CEO
+        if ($employee->is_hod) {
+            $stepsData[] = ['role_type' => 'ceo', 'approver_employee_id' => $ceoId];
+        }
+        // 3. Team Leader Leave: TL -> HOD -> (Project Engineer if project) -> CEO
+        elseif ($employee->is_team_leader) {
+            $stepsData[] = ['role_type' => 'hod', 'approver_employee_id' => $employee->department?->hod_employee_id];
+
+            if ($project) {
+                $peId = $project->project_engineer_id;
+                if ($peId !== $employee->id) {
+                    $stepsData[] = ['role_type' => 'project_engineer', 'approver_employee_id' => $peId];
+                }
+            }
+
+            $stepsData[] = ['role_type' => 'ceo', 'approver_employee_id' => $ceoId];
+        }
+        // 4. Regular Employee Leave: Employee -> Team Leader -> (Project Engineer if project) -> CEO
+        else {
+            $tlId = $employee->team_leader_id ?? $employee->manager_id;
+            $stepsData[] = ['role_type' => 'team_leader', 'approver_employee_id' => $tlId];
+
+            if ($project) {
+                $peId = $project->project_engineer_id;
+                if ($peId !== $employee->id && (! $peId || $peId !== $tlId)) {
+                    $stepsData[] = ['role_type' => 'project_engineer', 'approver_employee_id' => $peId];
+                }
+            }
+
+            $stepsData[] = ['role_type' => 'ceo', 'approver_employee_id' => $ceoId];
+        }
+
+        return $stepsData;
+    }
+
+    /**
+     * The previous hardcoded permission routing, kept for tenants without a configured route.
+     *
+     * @return list<array{role_type: string, approver_employee_id: int|null}>
+     */
+    public function legacyPermissionSteps(Employee $employee, ?Company $company): array
+    {
+        $stepsData = [];
+        $ceoId = $company?->ceo_employee_id;
+
+        // 2. HOD: HOD -> CEO
+        if ($employee->is_hod) {
+            $stepsData[] = ['role_type' => 'ceo', 'approver_employee_id' => $ceoId];
+        }
+        // 3. Team Leader: TL -> HOD -> CEO
+        elseif ($employee->is_team_leader) {
+            $stepsData[] = ['role_type' => 'hod', 'approver_employee_id' => $employee->department?->hod_employee_id];
+            $stepsData[] = ['role_type' => 'ceo', 'approver_employee_id' => $ceoId];
+        }
+        // 4. Regular Employee: Employee -> Team Leader -> HOD -> CEO
+        else {
+            $tlId = $employee->team_leader_id ?? $employee->manager_id;
+            $stepsData[] = ['role_type' => 'team_leader', 'approver_employee_id' => $tlId];
+
+            $hodId = $employee->department?->hod_employee_id;
+            if ($employee->department_id && (! $hodId || ($hodId !== $employee->id && $hodId !== $tlId))) {
+                $stepsData[] = ['role_type' => 'hod', 'approver_employee_id' => $hodId];
+            }
+
+            $stepsData[] = ['role_type' => 'ceo', 'approver_employee_id' => $ceoId];
+        }
+
+        return $stepsData;
+    }
+
+    /**
+     * Snapshot ordinary assignments and retain pending steps for unresolved required approvers.
+     *
+     * @param  list<array{role_type: string, approver_employee_id: int|null}>  $stepsData
      */
     protected function buildWorkflow(
         LeaveRequest|PermissionRequest $request,
         array $stepsData,
-        Carbon|string $targetDate
+        User $actor
     ): ApprovalWorkflow {
         $workflow = ApprovalWorkflow::create([
             'company_id' => $request->company_id,
+            'submitted_by_user_id' => $actor->id,
             'approvable_type' => get_class($request),
             'approvable_id' => $request->id,
             'status' => 'pending',
@@ -180,69 +265,47 @@ class ApprovalWorkflowGenerator
         ]);
 
         $order = 1;
+        $tenantEmployees = Employee::where('company_id', $request->company_id)
+            ->whereIn('id', array_filter(array_column($stepsData, 'approver_employee_id')))->pluck('id')->all();
+        $assigned = [];
         foreach ($stepsData as $data) {
+            $id = $data['approver_employee_id'];
+            if ($id && in_array($id, $assigned, true)) {
+                continue;
+            }
+            $assigned[] = $id;
             ApprovalWorkflowStep::create([
                 'company_id' => $request->company_id,
                 'approval_workflow_id' => $workflow->id,
                 'step_order' => $order++,
                 'role_type' => $data['role_type'],
-                'approver_employee_id' => $data['approver_employee_id'] ?? null,
+                'approver_employee_id' => $id !== $request->employee_id && in_array($id, $tenantEmployees, true) ? $id : null,
                 'status' => 'pending',
             ]);
         }
 
-        // Evaluate absent approver skipping starting from step 1
-        $this->evaluateStepAdvancement($workflow, $targetDate);
+        $workflow->update(['total_steps' => $order - 1]);
 
         return $workflow->fresh(['steps']);
     }
 
-    /**
-     * Auto-advance skipped steps if the assigned approver is absent on the date.
-     */
-    public function evaluateStepAdvancement(ApprovalWorkflow $workflow, Carbon|string $targetDate): void
+    private function authorizeSubmission(LeaveRequest|PermissionRequest $request, User $actor): void
     {
-        $currentStep = $workflow->currentStep();
-
-        while ($currentStep && $currentStep->status === 'pending') {
-            $approver = $currentStep->approverEmployee;
-
-            // If approver is missing or is absent on approved leave, skip this step
-            if ($approver && $approver->isAbsentOn($targetDate)) {
-                $currentStep->status = 'skipped';
-                $currentStep->skipped_reason = 'Approver absent on approved leave';
-                $currentStep->actioned_at = now();
-                $currentStep->save();
-
-                $workflow->current_step_order++;
-                $workflow->save();
-                $currentStep = $workflow->currentStep();
-            } else {
-                break;
-            }
-        }
-
-        // If all steps were skipped/completed, approve the entire request
-        if ($workflow->current_step_order > $workflow->total_steps) {
-            $workflow->status = 'approved';
-            $workflow->save();
-            $workflow->approvable->update(['status' => 'approved']);
-        }
+        abort_unless($actor->is_active && ! $actor->isSuperAdmin() && $actor->company_id === $request->company_id && $actor->company_id === app(TenantContext::class)->id(), 403);
+        abort_unless($request->employee?->user_id === $actor->id || PermissionResolver::has($actor, 'requests.submit_on_behalf'), 403);
+        $locked = $request->newQuery()->lockForUpdate()->findOrFail($request->id);
+        abort_if($locked->status !== 'pending' || $locked->workflow()->exists(), 409);
     }
 
-    /**
-     * Create an automatically approved workflow for CEO submissions.
-     */
-    protected function createAutoApprovedWorkflow(
-        LeaveRequest|PermissionRequest $request,
-        string $reason
-    ): ApprovalWorkflow {
+    private function createAutoApprovedWorkflow(LeaveRequest $request, User $actor): ApprovalWorkflow
+    {
         $workflow = ApprovalWorkflow::create([
             'company_id' => $request->company_id,
+            'submitted_by_user_id' => $actor->id,
             'approvable_type' => get_class($request),
             'approvable_id' => $request->id,
             'status' => 'approved',
-            'current_step_order' => 1,
+            'current_step_order' => 2,
             'total_steps' => 1,
         ]);
 
@@ -250,17 +313,16 @@ class ApprovalWorkflowGenerator
             'company_id' => $request->company_id,
             'approval_workflow_id' => $workflow->id,
             'step_order' => 1,
-            'role_type' => 'ceo',
-            'approver_employee_id' => $request->employee_id,
+            'role_type' => 'executive_leave_recording',
+            'actioned_by_user_id' => $actor->id,
             'status' => 'approved',
             'actioned_at' => now(),
-            'comments' => $reason,
+            'comments' => 'Authorized on-behalf executive leave recording.',
         ]);
 
         $request->update(['status' => 'approved']);
 
-        // Notify HR of CEO action
-        $this->notificationService->notifyHrOfCeoSubmission($request);
+        $this->audit->record('workflow.executive_leave_recorded', $workflow, ['status' => 'pending'], ['status' => 'approved', 'employee_id' => $request->employee_id], $actor);
 
         return $workflow;
     }

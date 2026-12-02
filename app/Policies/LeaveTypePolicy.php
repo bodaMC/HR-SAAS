@@ -2,9 +2,9 @@
 
 namespace App\Policies;
 
-use App\Enums\UserRole;
 use App\Models\LeaveType;
 use App\Models\User;
+use App\Rbac\PermissionResolver;
 
 class LeaveTypePolicy
 {
@@ -18,20 +18,19 @@ class LeaveTypePolicy
         return $user->company_id === $leaveType->company_id;
     }
 
+    /** Phase 4.1 remediation: the catalogue is managed through RBAC, not the legacy Owner/Admin role. */
     public function create(User $user): bool
     {
-        return $user->role === UserRole::Owner || $user->role === UserRole::Admin;
+        return PermissionResolver::has($user, 'leave_types.manage');
     }
 
     public function update(User $user, LeaveType $leaveType): bool
     {
-        return ($user->role === UserRole::Owner || $user->role === UserRole::Admin)
-            && $user->company_id === $leaveType->company_id;
+        return $this->create($user) && $user->company_id === $leaveType->company_id;
     }
 
     public function delete(User $user, LeaveType $leaveType): bool
     {
-        return ($user->role === UserRole::Owner || $user->role === UserRole::Admin)
-            && $user->company_id === $leaveType->company_id;
+        return $this->update($user, $leaveType);
     }
 }

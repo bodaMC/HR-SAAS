@@ -17,6 +17,21 @@
 */
 return [
     'groups' => [
+        'requests' => [
+            'requests.view', 'requests.approve_assigned', 'requests.resolve', 'requests.reroute',
+            'requests.intervene', 'requests.correct', 'requests.submit_on_behalf', 'requests.substitute_cross_department',
+        ],
+        // Phase 4.1.B. Configuring a tenant's approval routes is an operational setting, not an approval power:
+        // holding it never lets anyone approve a request. No system role is granted it implicitly, including
+        // HR Administrator; it is delegated explicitly like any other assignable permission.
+        'approval_routes' => [
+            'approval_routes.view', 'approval_routes.manage',
+        ],
+        // Phase 4.1 remediation: the tenant's leave type catalogue (names and flags only; entitlement and accrual
+        // rules are Phase 4.2). Replaces the legacy Owner/Admin role check on the leave type endpoints.
+        'leave_types' => [
+            'leave_types.manage',
+        ],
         // Phase 3.5. ".any" is tenant-wide; ".managed" additionally needs a current management assignment that covers the project scope;
         // ".department" additionally needs verified department leadership. An assignment alone never grants any of these.
         'projects' => [
@@ -80,6 +95,7 @@ return [
     ],
 
     'protected' => [
+        'requests.correct_leave_retrospective',
         'audit_logs.view',
         'audit_logs.view_operational',
         'company_settings.manage',
@@ -122,7 +138,25 @@ return [
                 'organization.positions.manage', 'organization.assignments.manage', 'organization.reporting.manage', 'organization.history.view',
                 'accounts.view', 'accounts.create', 'accounts.link', 'accounts.activate', 'accounts.deactivate', 'accounts.reset_password',
                 'work_schedules.manage', 'company_settings.manage', 'approval_workflows.manage', 'audit_logs.view_operational',
+                'leave_types.manage',
+                // Phase 4.1 remediation: HR sees the request queues, resolves steps nobody can act on and approves the
+                // steps assigned to it. Owner UAT permits documented corrections (including retrospective leave correction).
+                // Rerouting, exceptional decisions, submission on behalf and route configuration require explicit grants.
+                'requests.view', 'requests.resolve', 'requests.approve_assigned', 'requests.correct', 'requests.correct_leave_retrospective',
             ],
+        ],
+        // Phase 4.1 remediation: the supported way to let an ordinary manager or project manager approve the requests
+        // routed to them. It carries ONLY requests.approve_assigned, which still limits them to steps assigned to them.
+        // No delegation, no view of other people's requests, no administration. A tenant can also build the same
+        // role as a custom role; this one is the ready-made, reconciled definition.
+        'request_approver' => [
+            'name' => 'Request Approver',
+            'name_ar' => 'معتمد الطلبات',
+            'description' => 'Approves the leave and permission requests routed to this person. No access to other requests or to administration.',
+            'delegates' => [],
+            // Holding it makes nobody a protected account: it is an ordinary working permission, not administration.
+            'privileged' => false,
+            'permissions' => ['requests.approve_assigned'],
         ],
         'system_super_admin' => [
             'name' => 'System Super Admin',

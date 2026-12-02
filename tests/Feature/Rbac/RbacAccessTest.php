@@ -318,23 +318,24 @@ test('super admin tenant support: explicit workflow id, audited under the affect
     [$super, $token] = rb_user($other, 'super', ['role' => UserRole::Owner]);
     app(TenantContext::class)->set($company);
     $employee = Employee::factory()->create();
-    $request = PermissionRequest::factory()->create(['employee_id' => $employee->id]);
+    $request = PermissionRequest::factory()->create(['employee_id' => $employee->id, 'type' => 'deduction']);
     $workflow = ApprovalWorkflow::create(['approvable_type' => $request::class, 'approvable_id' => $request->id, 'status' => 'pending', 'current_step_order' => 1, 'total_steps' => 1]);
+    $step = $workflow->steps()->create(['step_order' => 1, 'role_type' => 'manager', 'status' => 'pending']);
     app(TenantContext::class)->clear();
 
     // missing workflow: 404 and no misleading audit row
     $before = AuditLog::withoutGlobalScopes()->count();
-    rb_call($this, $token, 'POST', '/api/v1/super-admin/override-workflow', ['workflow_id' => 999999, 'decision' => 'reject', 'reason' => 'support case 41 missing id'])->assertStatus(404);
+    rb_call($this, $token, 'POST', '/api/v1/super-admin/override-workflow', ['workflow_id' => 999999, 'step_id' => $step->id, 'decision' => 'reject', 'reason' => 'support case 41 missing id'])->assertStatus(404);
     expect(AuditLog::withoutGlobalScopes()->count())->toBe($before);
 
     // real override: explicit id, reason recorded, audited under the AFFECTED tenant (not the super admin's home tenant)
-    rb_call($this, $token, 'POST', '/api/v1/super-admin/override-workflow', ['workflow_id' => $workflow->id, 'decision' => 'reject', 'reason' => 'support case 42: customer asked to close'])->assertOk();
-    $audit = AuditLog::withoutGlobalScopes()->where('action', 'super_admin.workflow_override')->get();
+    rb_call($this, $token, 'POST', '/api/v1/super-admin/override-workflow', ['workflow_id' => $workflow->id, 'step_id' => $step->id, 'decision' => 'reject', 'reason' => 'support case 42: customer asked to close'])->assertOk();
+    $audit = AuditLog::withoutGlobalScopes()->where('action', 'super_admin.workflow_step_rejected')->get();
     expect($audit)->toHaveCount(1)
         ->and($audit[0]->company_id)->toBe($company->id)
         ->and($audit[0]->user_id)->toBe($super->id)
-        ->and($audit[0]->new_values['decision'])->toBe('reject')
-        ->and($audit[0]->new_values['reason'])->toBe('support case 42: customer asked to close');
+        ->and($audit[0]->new_values['step_status'])->toBe('rejected')
+        ->and($audit[0]->reason)->toBe('support case 42: customer asked to close');
     expect(PermissionRequest::withoutGlobalScopes()->find($request->id)->status)->toBe('rejected');
 
     // the mechanism grants no ambient access: tenant data endpoints stay closed for the same token
@@ -451,6 +452,11 @@ test('bootstrap command: explicit, audited, refuses wrong tenant, platform and i
 test('rbac migration down removes only the new tables and leaves users intact; up is repeatable', function () {
     $company = Company::factory()->create();
     [$user] = rb_user($company, 'hr');
+    // Roll back in reverse order. The RBAC migration owns users_id_company_id_unique, and a later migration builds a
+    // tenant-composite foreign key on it, so PostgreSQL refuses to drop that index while the dependent key exists.
+    // The composite key stays; the rollback simply runs from the newest migration backwards, as migrations do.
+    $dependent = require base_path('database/migrations/2026_12_12_100000_add_approval_lifecycle_fields.php');
+    $dependent->down();
     $migration = require base_path('database/migrations/2026_11_26_100000_create_rbac_tables.php');
     $migration->down();
     expect(Schema::hasTable('roles'))->toBeFalse()
@@ -459,6 +465,7 @@ test('rbac migration down removes only the new tables and leaves users intact; u
     $migration->up();
     expect(Schema::hasTable('roles'))->toBeTrue()
         ->and(DB::table('user_roles')->count())->toBe(0);
+    $dependent->up();
 });
 
 test('role names are unique per tenant and the same name may exist in another tenant', function () {
@@ -699,8 +706,9 @@ test('super admin override is atomic with its audit record: an audit failure rol
     [, $token] = rb_user($company, 'super');
     app(TenantContext::class)->set($company);
     $employee = Employee::factory()->create();
-    $request = PermissionRequest::factory()->create(['employee_id' => $employee->id]);
+    $request = PermissionRequest::factory()->create(['employee_id' => $employee->id, 'type' => 'deduction']);
     $workflow = ApprovalWorkflow::create(['approvable_type' => $request::class, 'approvable_id' => $request->id, 'status' => 'pending', 'current_step_order' => 1, 'total_steps' => 1]);
+    $step = $workflow->steps()->create(['step_order' => 1, 'role_type' => 'manager', 'status' => 'pending']);
     app(TenantContext::class)->clear();
     $statusBefore = PermissionRequest::withoutGlobalScopes()->find($request->id)->status;
 
@@ -712,7 +720,7 @@ test('super admin override is atomic with its audit record: an audit failure rol
         }
     });
     $this->withoutExceptionHandling();
-    expect(fn () => rb_call($this, $token, 'POST', '/api/v1/super-admin/override-workflow', ['workflow_id' => $workflow->id, 'decision' => 'reject', 'reason' => 'support case 77: atomicity check']))->toThrow(RuntimeException::class);
+    expect(fn () => rb_call($this, $token, 'POST', '/api/v1/super-admin/override-workflow', ['workflow_id' => $workflow->id, 'step_id' => $step->id, 'decision' => 'reject', 'reason' => 'support case 77: atomicity check']))->toThrow(RuntimeException::class);
     expect(ApprovalWorkflow::withoutGlobalScopes()->find($workflow->id)->status)->toBe('pending')
         ->and(PermissionRequest::withoutGlobalScopes()->find($request->id)->status)->toBe($statusBefore);
 });

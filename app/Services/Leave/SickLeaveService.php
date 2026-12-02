@@ -5,6 +5,7 @@ namespace App\Services\Leave;
 use App\Models\Employee;
 use App\Models\LeaveAllocation;
 use App\Models\SickLeaveTracker;
+use App\Services\Workflow\RequestBalancePostings;
 
 class SickLeaveService
 {
@@ -15,9 +16,10 @@ class SickLeaveService
     /**
      * Process approved sick days, updating the tracker and applying the 0.25-day penalty for excess days.
      */
-    public function recordApprovedSickDays(Employee $employee, int $year, float $approvedDays): void
+    public function recordApprovedSickDays(Employee $employee, int $year, float $approvedDays): array
     {
-        $tracker = SickLeaveTracker::firstOrCreate(
+        $postings = [];
+        $tracker = SickLeaveTracker::lockForUpdate()->firstOrCreate(
             [
                 'company_id' => $employee->company_id,
                 'employee_id' => $employee->id,
@@ -35,28 +37,30 @@ class SickLeaveService
         $newUsed = $previousUsed + $approvedDays;
         $tracker->used_sick_days = $newUsed;
 
-        if ($newUsed > self::POLICY_THRESHOLD_DAYS) {
-            $excessDays = $newUsed - self::POLICY_THRESHOLD_DAYS;
-            $tracker->excess_sick_days = $excessDays;
-            $newTotalPenalty = round($excessDays * self::EXCESS_DAY_PENALTY_FRACTION, 2);
-            $addedPenalty = $newTotalPenalty - (float) $tracker->total_penalty_deduction_days;
-            $tracker->total_penalty_deduction_days = $newTotalPenalty;
+        // Earlier requests can be reversed out of order. Preserve each surviving request's recorded charge.
+        $addedExcess = max(0, $newUsed - self::POLICY_THRESHOLD_DAYS) - max(0, $previousUsed - self::POLICY_THRESHOLD_DAYS);
+        if ($addedExcess > 0) {
+            $priorExcess = (float) $tracker->excess_sick_days;
+            $tracker->excess_sick_days = $priorExcess + $addedExcess;
+            $addedPenalty = round((float) $tracker->excess_sick_days * self::EXCESS_DAY_PENALTY_FRACTION, 2)
+                - round($priorExcess * self::EXCESS_DAY_PENALTY_FRACTION, 2);
+            $tracker->total_penalty_deduction_days += $addedPenalty;
 
-            // Deduct penalty from available Annual Leave allocation
             if ($addedPenalty > 0) {
                 $annualAllocation = LeaveAllocation::where('employee_id', $employee->id)
                     ->where('year', $year)
-                    ->whereHas('leaveType', fn ($q) => $q->where('code', 'ANNUAL'))
+                    ->whereHas('leaveType', fn ($q) => $q->accountingCategory('ANNUAL'))
                     ->lockForUpdate()
                     ->first();
-
                 if ($annualAllocation) {
                     $annualAllocation->used_days += $addedPenalty;
-                    $annualAllocation->save();
+                    $postings[] = RequestBalancePostings::save($annualAllocation);
                 }
             }
         }
 
-        $tracker->save();
+        $postings[] = RequestBalancePostings::save($tracker);
+
+        return $postings;
     }
 }
