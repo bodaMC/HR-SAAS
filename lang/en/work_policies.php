@@ -3,6 +3,8 @@
 return [
     'forbidden' => 'You do not have permission to perform this action.',
     'not_found' => 'Not found.',
+    'expiry_unsupported' => 'Expiry limits are not supported yet; leave the expiry fields empty so carryover and time credits keep running.',
+    'invalid' => 'The value is not allowed.',
     'required' => 'This field is required.',
     'time_invalid' => 'Enter a valid time (HH:MM).',
     'number_invalid' => 'Enter a whole number.',

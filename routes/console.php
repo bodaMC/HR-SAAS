@@ -13,3 +13,6 @@ Schedule::command('org:expire-assignments')->dailyAt('00:10')->withoutOverlappin
 
 // Phase 4.1.D: reminders for pending approvals, driven by each tenant's configured route. Notifications only.
 Schedule::command('approvals:send-reminders')->hourly()->withoutOverlapping();
+
+// Only explicitly initialized balance policies opt a tenant into entitlement processing.
+Schedule::command('balances:process-due')->dailyAt('00:20')->withoutOverlapping();

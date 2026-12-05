@@ -4,9 +4,14 @@ use App\Http\Controllers\Api\V1\Access\AccessUserController;
 use App\Http\Controllers\Api\V1\Access\RoleController;
 use App\Http\Controllers\Api\V1\AccountController;
 use App\Http\Controllers\Api\V1\ApprovalInboxController;
+use App\Http\Controllers\Api\V1\ApprovalWorkflowLifecycleController;
 use App\Http\Controllers\Api\V1\ApprovalRouteController;
 use App\Http\Controllers\Api\V1\AuditLogController;
 use App\Http\Controllers\Api\V1\Auth\AuthController;
+use App\Http\Controllers\Api\V1\BalanceAccountingController;
+use App\Http\Controllers\Api\V1\BalanceCutoverController;
+use App\Http\Controllers\Api\V1\BalanceImportController;
+use App\Http\Controllers\Api\V1\BalancePolicyController;
 use App\Http\Controllers\Api\V1\BalanceReconciliationController;
 use App\Http\Controllers\Api\V1\CompanyHolidayController;
 use App\Http\Controllers\Api\V1\CompanyWorkScheduleController;
@@ -120,6 +125,15 @@ Route::prefix('v1')->group(function () {
 
         // Phase 3.6 Work Policy Management
         Route::prefix('work-policies')->whereNumber(['id', 'employee'])->group(function () {
+            Route::get('balance', [BalancePolicyController::class, 'index']);
+            Route::post('balance/presets', [BalancePolicyController::class, 'store']);
+            Route::put('balance/presets/{id}', [BalancePolicyController::class, 'update']);
+            Route::post('balance/presets/{id}/remove', [BalancePolicyController::class, 'remove']);
+            Route::post('balance/presets/{id}/upgrade', [BalancePolicyController::class, 'upgrade']);
+            Route::post('balance/presets/{id}/apply', [BalancePolicyController::class, 'apply']);
+            Route::post('balance/versions/{id}/cancel', [BalancePolicyController::class, 'cancel']);
+            Route::post('balance/versions/{id}/correct', [BalancePolicyController::class, 'correct']);
+            Route::post('balance/versions/{id}/end', [BalancePolicyController::class, 'end']);
             Route::get('schedules', [WorkPolicyController::class, 'schedules']);
             Route::post('schedules', [WorkPolicyController::class, 'createSchedule']);
             Route::match(['put', 'patch'], 'schedules/{id}', [WorkPolicyController::class, 'updateSchedule']);
@@ -136,6 +150,8 @@ Route::prefix('v1')->group(function () {
             Route::get('employees/{employee}/settings', [WorkPolicyController::class, 'settings']);
             Route::post('employees/{employee}/payment-basis', [WorkPolicyController::class, 'paymentBasis']);
             Route::post('employees/{employee}/overtime-multiplier', [WorkPolicyController::class, 'multiplier']);
+            Route::get('ramadan-readiness', [WorkPolicyController::class, 'ramadanReadiness']);
+            Route::post('ramadan-impact', [WorkPolicyController::class, 'ramadanImpact']);
             Route::get('holidays', [WorkPolicyController::class, 'holidays']);
             Route::post('holidays', [WorkPolicyController::class, 'createHoliday']);
             Route::match(['put', 'patch'], 'holidays/{id}', [WorkPolicyController::class, 'updateHoliday']);
@@ -190,6 +206,48 @@ Route::prefix('v1')->group(function () {
         // Phase 8 — Leave Types
         Route::apiResource('leave-types', LeaveTypeController::class)->except(['destroy']);
 
+        Route::get('balances', [BalanceAccountingController::class, 'index']);
+        Route::get('balances/leave-preview', [BalanceAccountingController::class, 'preview']);
+        Route::post('balances/leave-preview', [BalanceAccountingController::class, 'preview']);
+        Route::get('balances/employees', [BalanceAccountingController::class, 'employees']);
+        Route::get('balances/exceptions', [BalanceAccountingController::class, 'exceptions']);
+        Route::get('balances/review-items', [BalanceAccountingController::class, 'reviewItems']);
+        Route::post('balances/review-items/{id}/resolve', [BalanceAccountingController::class, 'resolveReviewItem'])->whereNumber('id');
+        Route::post('balances/sick-settlement-corrections', [BalanceAccountingController::class, 'correctSickSettlement']);
+        Route::post('balances/status-intervals', [BalanceAccountingController::class, 'recordStatusInterval']);
+        Route::post('balances/status-intervals/{id}/change', [BalanceAccountingController::class, 'changeStatusInterval'])->whereNumber('id');
+        Route::post('balances/permission-preview', [BalanceAccountingController::class, 'permissionPreview']);
+        Route::post('balances/grants', [BalanceAccountingController::class, 'grant']);
+        Route::post('balances/adjustments', [BalanceAccountingController::class, 'adjust']);
+        Route::post('balances/counter-adjustments', [BalanceAccountingController::class, 'adjustCounter']);
+        Route::post('balances/end-service', [BalanceAccountingController::class, 'endService']);
+        Route::post('balances/debt', [BalanceAccountingController::class, 'debt']);
+        Route::post('balances/worked-time', [BalanceAccountingController::class, 'workedTime']);
+        Route::post('balances/worked-time/{id}/reverse', [BalanceAccountingController::class, 'reverseWorkedTime'])->whereNumber('id');
+        Route::post('balances/reconcile-rates', [BalanceAccountingController::class, 'reconcileRates']);
+        Route::post('balances/debt/{id}/cancel', [BalanceAccountingController::class, 'cancelDebt'])->whereNumber('id');
+        Route::post('balances/absence/{id}', [BalanceAccountingController::class, 'absence'])->whereNumber('id');
+        Route::post('balances/absence/{id}/reverse', [BalanceAccountingController::class, 'reverseAbsence'])->whereNumber('id');
+        Route::post('balances/imports/xls', [BalanceImportController::class, 'workbook']);
+        Route::post('balances/imports/profiles', [BalanceImportController::class, 'profile']);
+        Route::get('balances/imports', [BalanceImportController::class, 'index']);
+        Route::get('balances/imports/employees', [BalanceImportController::class, 'employees']);
+        Route::get('balances/imports/{id}', [BalanceImportController::class, 'show'])->whereNumber('id');
+        Route::post('balances/imports', [BalanceImportController::class, 'stage']);
+        Route::post('balances/imports/{id}/apply', [BalanceImportController::class, 'apply'])->whereNumber('id');
+        Route::post('balances/imports/{id}/cancel', [BalanceImportController::class, 'cancel'])->whereNumber('id');
+        Route::post('balances/import-rows/{id}/reverse', [BalanceImportController::class, 'reverseRow'])->whereNumber('id');
+        Route::post('balances/import-rows/{id}/match', [BalanceImportController::class, 'match'])->whereNumber('id');
+        Route::get('balances/cutover', [BalanceCutoverController::class, 'status']);
+        Route::post('balances/cutover/activate', [BalanceCutoverController::class, 'activate']);
+        Route::post('balances/cutover/employees/{employee}/review', [BalanceCutoverController::class, 'review'])->whereNumber('employee');
+        Route::post('balances/qualifications', [BalanceAccountingController::class, 'qualify']);
+        Route::post('balances/qualification-corrections', [BalanceAccountingController::class, 'correctQualification']);
+        Route::post('balances/administrative', [BalanceAccountingController::class, 'administrative']);
+        Route::post('balances/administrative/{id}/cancel', [BalanceAccountingController::class, 'cancelAdministrative'])->whereNumber('id');
+        Route::post('balances/close-year', [BalanceAccountingController::class, 'closeYear']);
+        Route::post('balances/emergency/{id}', [BalanceAccountingController::class, 'emergency'])->whereNumber('id');
+
         // Phase 8 — Leave Allocations
         Route::get('leave-allocations', [LeaveAllocationController::class, 'index']);
         Route::post('leave-allocations', [LeaveAllocationController::class, 'store']);
@@ -198,6 +256,7 @@ Route::prefix('v1')->group(function () {
 
         // Phase 4.1.B — Approval routes (configuration, organization preview, submission preview)
         Route::get('approval-routes', [ApprovalRouteController::class, 'index']);
+        Route::post('approval-routes/{id}/retire', [ApprovalRouteController::class, 'retire'])->whereNumber('id');
         Route::get('approval-routes/suggest', [ApprovalRouteController::class, 'suggest']);
         Route::get('approval-routes/employees', [ApprovalRouteController::class, 'searchEmployees']);
         Route::put('approval-routes/{requestType}', [ApprovalRouteController::class, 'save']);
@@ -221,6 +280,9 @@ Route::prefix('v1')->group(function () {
 
         // Phase 8 — Permission Requests
         Route::get('permission-requests', [PermissionRequestController::class, 'index']);
+        // UAT-21 / R3: administrative repair for a stuck workflow — diagnostic and terminate with a recorded reason.
+        Route::get('approval-workflows/{workflow}/diagnostic', [ApprovalWorkflowLifecycleController::class, 'diagnostic']);
+        Route::post('approval-workflows/{workflow}/terminate', [ApprovalWorkflowLifecycleController::class, 'terminate']);
         Route::post('permission-requests', [PermissionRequestController::class, 'store']);
         Route::get('permission-requests/{permissionRequest}', [PermissionRequestController::class, 'show']);
         Route::post('permission-requests/{permissionRequest}/approve', [PermissionRequestController::class, 'approve']);
@@ -233,6 +295,11 @@ Route::prefix('v1')->group(function () {
         Route::get('compensatory-balance', [CompensatoryTimeController::class, 'getBalance']);
         Route::post('compensatory-time/accrue', [CompensatoryTimeController::class, 'accrue']);
         Route::post('compensatory-time/convert', [CompensatoryTimeController::class, 'convert']);
+        // UAT-09: the authorized HR conversion surface — ratio in force, preview, confirmation, history and reversal.
+        Route::get('compensatory-conversions', [CompensatoryTimeController::class, 'conversions']);
+        Route::post('compensatory-conversions/preview', [CompensatoryTimeController::class, 'previewConversion']);
+        Route::post('compensatory-conversions', [CompensatoryTimeController::class, 'convertDays']);
+        Route::post('compensatory-conversions/{conversion}/reverse', [CompensatoryTimeController::class, 'reverseConversion']);
 
         // Phase 8 — Notifications
         Route::get('notifications', [NotificationController::class, 'index']);

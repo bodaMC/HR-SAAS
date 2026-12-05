@@ -31,6 +31,9 @@ class NotificationResource extends JsonResource
             $type = $subject instanceof LeaveRequest ? 'leave' : 'permission';
         }
         $target = null;
+        if ($this->type === 'balance_updated' && $this->user_id === $request->user()->id) {
+            $target = '/my-balances?year='.(int) ($data['year'] ?? date('Y'));
+        }
         if ($subject && Gate::forUser($request->user())->allows('view', $subject)) {
             $page = $subject->employee?->user_id === $request->user()->id ? '/my-requests' : '/approvals';
             if ($this->type === 'resolution_required' && PermissionResolver::has($request->user(), 'requests.resolve')) {

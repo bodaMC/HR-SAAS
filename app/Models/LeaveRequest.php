@@ -30,6 +30,8 @@ class LeaveRequest extends Model
         'medical_certificate_path',
         'medical_doctor_name',
         'medical_examination_date',
+        'special_event_date',
+        'evidence_reference',
         'final_actioned_by_user_id',
         'final_actioned_at',
         'rejection_reason',
@@ -39,6 +41,8 @@ class LeaveRequest extends Model
     {
         return [
             'balance_postings' => 'array',
+            'deducted_days_by_year' => 'array',
+            'policy_exceptions' => 'array',
             'start_date' => 'date',
             'end_date' => 'date',
             'calendar_days_count' => 'integer',
@@ -46,6 +50,7 @@ class LeaveRequest extends Model
             'is_late_submission' => 'boolean',
             'is_implicit_approval' => 'boolean',
             'medical_examination_date' => 'date',
+            'special_event_date' => 'date',
             'final_actioned_at' => 'datetime',
         ];
     }

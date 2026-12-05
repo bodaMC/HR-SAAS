@@ -27,9 +27,9 @@ class PermissionMonthlyBalance extends Model
         return [
             'year' => 'integer',
             'month' => 'integer',
-            'normal_allocated_hours' => 'decimal:2',
-            'normal_used_hours' => 'decimal:2',
-            'normal_pending_hours' => 'decimal:2',
+            'normal_allocated_hours' => 'decimal:12',
+            'normal_used_hours' => 'decimal:12',
+            'normal_pending_hours' => 'decimal:12',
         ];
     }
 

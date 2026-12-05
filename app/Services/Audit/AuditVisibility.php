@@ -16,6 +16,10 @@ final class AuditVisibility
 
     /** @var list<string> */
     public const ACTIONS = [
+        'balance_preset.saved', 'balance_preset.upgraded', 'balance_policy.applied', 'balance_policy.cancelled',
+        'balance.annual_grant', 'balance.annual_carryover', 'balance.qualification_verified', 'balance.qualification_adjustment', 'balance.manual_adjustment',
+        'balance.admin_deduction', 'balance.admin_reward', 'balance.administrative_reversal', 'balance.sick_year_end_settlement', 'balance.sick_annual_settlement',
+        'balance.sick_settlement_reversal', 'balance.sick_payroll_obligation', 'balance.sick_payroll_reversal', 'balance.annual_carryover_adjustment',
         'create_holiday', 'delete_holiday', 'update_work_schedule', 'create_leave_type', 'update_leave_type',
         'work_policy.schedule.created', 'work_policy.schedule.updated', 'work_policy.lateness.version_created', 'work_policy.overtime.version_created', 'work_policy.midday.version_created', 'work_policy.hourly.version_created',
         'work_policy.assignment.created', 'work_policy.assignment.ended', 'work_policy.payment_basis.set', 'work_policy.payment_basis.cancelled', 'work_policy.assignment.cancelled', 'work_policy.holiday.created', 'work_policy.holiday.updated',

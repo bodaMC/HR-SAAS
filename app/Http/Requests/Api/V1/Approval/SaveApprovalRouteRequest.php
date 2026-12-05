@@ -37,6 +37,8 @@ class SaveApprovalRouteRequest extends FormRequest
             'reminders_enabled' => ['required', 'boolean'],
             'reminder_after_hours' => ['required', 'integer', 'min:1', 'max:720'],
             'reminder_repeat_hours' => ['required', 'integer', 'min:1', 'max:720'],
+            'substitute_exempt_leave_type_ids' => ['sometimes', 'nullable', 'array', 'max:50'],
+            'substitute_exempt_leave_type_ids.*' => ['integer', Rule::exists('leave_types', 'id')->where('company_id', $tenantId)],
             'steps' => ['present', 'array', 'max:10'],
             'steps.*.source' => ['required', 'string', Rule::in(ApprovalStepSource::ALL)],
             'steps.*.conditions' => ['sometimes', 'array', 'max:4'],

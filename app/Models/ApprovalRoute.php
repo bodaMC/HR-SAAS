@@ -5,9 +5,12 @@ namespace App\Models;
 use App\Approval\ApprovalRoutingMode;
 use App\Approval\ApprovalStepCondition;
 use App\Tenancy\Traits\BelongsToCompany;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Phase 4.1.B: the tenant's configured sequential approval route for one request type.
@@ -24,15 +27,19 @@ class ApprovalRoute extends Model
         'department_id',
         'routing_classification',
         'source',
+        'substitute_exempt_leave_type_ids',
         'reminders_enabled',
         'reminder_after_hours',
         'reminder_repeat_hours',
         'updated_by',
+        'retired_at',
     ];
 
     protected function casts(): array
     {
         return [
+            'retired_at' => 'datetime',
+            'substitute_exempt_leave_type_ids' => 'array',
             'reminders_enabled' => 'boolean',
             'reminder_after_hours' => 'integer',
             'reminder_repeat_hours' => 'integer',
@@ -53,6 +60,13 @@ class ApprovalRoute extends Model
         return $this->hasMany(ApprovalRouteStep::class)->orderBy('step_order');
     }
 
+    public function scopeCurrent(Builder $query): void
+    {
+        if (Schema::hasColumn('approval_routes', 'retired_at')) {
+            $query->whereNull('retired_at');
+        }
+    }
+
     /**
      * The route that applies to one request type, for one department when one is given.
      *
@@ -62,6 +76,7 @@ class ApprovalRoute extends Model
     public static function forType(int $companyId, string $requestType, ?int $departmentId = null): ?self
     {
         $base = fn () => self::withoutGlobalScopes()
+            ->current()
             ->where('company_id', $companyId)
             ->where('request_type', $requestType);
 
@@ -72,7 +87,13 @@ class ApprovalRoute extends Model
             }
         }
 
-        return $base()->whereNull('department_id')->first();
+        $route = $base()->whereNull('department_id')->first();
+        if (! $route && Schema::hasColumn('approval_routes', 'retired_at') && self::withoutGlobalScopes()->where('company_id', $companyId)->where('request_type', $requestType)
+            ->whereNull('department_id')->whereNotNull('retired_at')->exists()) {
+            throw ValidationException::withMessages(['route' => ['A replacement approval route must be saved before new submissions.']]);
+        }
+
+        return $route;
     }
 
     /**

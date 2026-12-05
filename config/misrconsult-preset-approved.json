@@ -1,0 +1,80 @@
+{
+    "name": "Misrconsult",
+    "rules": {
+        "eligible_payment_bases": [
+            "monthly"
+        ],
+        "entitlement_non_earning_statuses": [],
+        "annual_first_year_days": "15",
+        "annual_standard_days": "21",
+        "annual_qualified_days": "30",
+        "annual_grant_strategy": "calendar_segments",
+        "annual_carry_limit_days": null,
+        "annual_carry_expiry_months": null,
+        "qualification_age_years": 50,
+        "qualification_insurance_years": 10,
+        "qualification_date_basis": "explicit_qualification_date",
+        "casual_cap_days": "7",
+        "sick_annual_days": "7",
+        "sick_excess_factor": "0.25",
+        "sick_grant_timing": "annual_prorated",
+        "sick_settlement_order": "before_carryover",
+        "annual_saturday_threshold_workdays": 5,
+        "annual_excluded_weekdays": [
+            5
+        ],
+        "early_service_months": 3,
+        "early_service_date_basis": "requested_date",
+        "early_service_mode": "warning",
+        "holiday_adjacency_mode": "warning",
+        "insufficient_annual_mode": "warning",
+        "casual_cap_mode": "warning",
+        "special_grants": {
+            "marriage": 2,
+            "child_birth": 1,
+            "child_death": 1,
+            "parent_death": 1,
+            "spouse_death": 1,
+            "sibling_death": 1
+        },
+        "special_day_basis": "working",
+        "regular_minutes": 120,
+        "regular_durations": [
+            60,
+            120
+        ],
+        "other_permission_min_minutes": 30,
+        "mixed_component_rule": "per_source_minimum",
+        "permission_source_order": [
+            "regular",
+            "compensatory",
+            "overtime",
+            "deduction"
+        ],
+        "permission_rates": {
+            "regular": "1",
+            "overtime": "1",
+            "deduction": "1",
+            "compensatory": "1"
+        },
+        "medical_permission_enabled": false,
+        "ramadan_mode": "strict",
+        "ramadan_windows": [],
+        "compensatory_credit_factor": "1",
+        "compensatory_expiry_months": null,
+        "overtime_minutes_basis": "approved_unpaid_raw_minutes",
+        "ordinary_absence_factor": "1",
+        "admin_deduction_units": [
+            "days",
+            "minutes"
+        ],
+        "reward_units": [
+            "currency"
+        ],
+        "notify_manual_adjustments": false,
+        "notify_imports": false,
+        "notify_admin_awards": null,
+        "import_schema_confirmed": false,
+        "compensatory_conversion_minutes": 540
+    }
+}

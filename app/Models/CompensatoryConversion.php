@@ -19,6 +19,11 @@ class CompensatoryConversion extends Model
         'leave_allocation_id',
         'daily_work_hours_snapshot',
         'actioned_by_user_id',
+        'source_key',
+        'request_hash',
+        'reversed_at',
+        'reversed_by_user_id',
+        'reversal_reason',
     ];
 
     protected function casts(): array
@@ -27,6 +32,7 @@ class CompensatoryConversion extends Model
             'hours_converted' => 'decimal:2',
             'leave_days_added' => 'decimal:2',
             'daily_work_hours_snapshot' => 'decimal:2',
+            'reversed_at' => 'datetime',
         ];
     }
 

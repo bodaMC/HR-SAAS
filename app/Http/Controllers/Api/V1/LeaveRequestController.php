@@ -8,7 +8,10 @@ use App\Http\Requests\Api\V1\Leave\ActionLeaveRequestRequest;
 use App\Http\Requests\Api\V1\Leave\StoreLeaveRequestRequest;
 use App\Http\Resources\Api\V1\LeaveRequestResource;
 use App\Models\ApprovalWorkflow;
+use App\Models\BalancePolicy;
+use App\Models\BalanceReviewItem;
 use App\Models\CasualLeaveTracker;
+use App\Models\Company;
 use App\Models\Employee;
 use App\Models\LeaveAllocation;
 use App\Models\LeaveRequest;
@@ -16,11 +19,13 @@ use App\Models\LeaveType;
 use App\Models\OrgPosition;
 use App\Rbac\PermissionResolver;
 use App\Services\Audit\AuditLogger;
+use App\Services\Leave\BalanceAccountingService;
 use App\Services\Leave\LeaveDayCalculator;
 use App\Services\Notification\WorkflowNotificationService;
 use App\Services\Workflow\ApprovalWorkflowGenerator;
 use App\Services\Workflow\ApprovalWorkflowTransitionService;
 use App\Services\Workflow\RequestBalancePostings;
+use App\WorkPolicies\BalancePolicyService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -169,7 +174,9 @@ class LeaveRequestController extends Controller
 
         $calendarDaysCount = (int) $startDate->diffInDays($endDate) + 1;
         $isSickLeave = $leaveType->accountingCode() === 'SICK';
-        $deductedDays = $this->dayCalculator->calculateDeductedDays($leaveType, $startDate, $endDate, $employee->company);
+        $accounting = app(BalanceAccountingService::class);
+        $policyPreview = $accounting->leavePreview($employee, $leaveType, $startDate->toDateString(), $endDate->toDateString(), $request->input('special_event_date'), $request->input('evidence_reference'));
+        $deductedDays = $policyPreview['deducted_days'] ?? $this->dayCalculator->calculateDeductedDays($leaveType, $startDate, $endDate, $employee->company, $employee);
 
         if ($deductedDays <= 0) {
             throw ValidationException::withMessages([
@@ -178,7 +185,7 @@ class LeaveRequestController extends Controller
         }
 
         // Validate Casual Leave quota
-        if ($leaveType->accountingCode() === 'CASUAL') {
+        if (! $policyPreview && $leaveType->accountingCode() === 'CASUAL') {
             if ($deductedDays > 2) {
                 throw ValidationException::withMessages([
                     'end_date' => [__('approvals.casual_max_consecutive')],
@@ -198,7 +205,7 @@ class LeaveRequestController extends Controller
         }
 
         // Validate Annual Leave balance
-        if ($leaveType->accountingCode() === 'ANNUAL' || $leaveType->accountingCode() === 'CASUAL' || $leaveType->deducts_from_annual_balance) {
+        if (! $policyPreview && ($leaveType->accountingCode() === 'ANNUAL' || $leaveType->accountingCode() === 'CASUAL' || $leaveType->deducts_from_annual_balance)) {
             $annualAllocation = LeaveAllocation::where('employee_id', $employee->id)
                 ->where('year', $year)
                 ->whereHas('leaveType', fn ($q) => $q->accountingCategory('ANNUAL'))
@@ -213,6 +220,15 @@ class LeaveRequestController extends Controller
         }
 
         $leaveRequest = DB::transaction(function () use ($employee, $leaveType, $startDate, $endDate, $calendarDaysCount, $deductedDays, $request, $year) {
+            Company::withoutGlobalScopes()->whereKey($employee->company_id)->lockForUpdate()->firstOrFail();
+            Employee::where('company_id', $employee->company_id)->whereKey($employee->id)->lockForUpdate()->firstOrFail();
+            $accounting = app(BalanceAccountingService::class);
+            $preview = $accounting->leavePreview($employee, $leaveType, $startDate->toDateString(), $endDate->toDateString(), $request->input('special_event_date'), $request->input('evidence_reference'));
+            $deductedDays = $preview['deducted_days'] ?? $deductedDays;
+            abort_unless($deductedDays > 0, 422);
+            if ($preview && $preview['blocked']) {
+                throw ValidationException::withMessages(['leave_type_id' => array_column($preview['blocked'], 'code')]);
+            }
             $leaveReq = LeaveRequest::create([
                 'company_id' => $employee->company_id,
                 'employee_id' => $employee->id,
@@ -225,33 +241,74 @@ class LeaveRequestController extends Controller
                 'reason' => $request->input('reason'),
                 'status' => 'pending',
             ]);
-
-            $postings = [];
-            // Reserve pending Casual quota
-            if ($leaveType->accountingCode() === 'CASUAL') {
-                $casualTracker = CasualLeaveTracker::lockForUpdate()->firstOrCreate(
-                    ['company_id' => $employee->company_id, 'employee_id' => $employee->id, 'year' => $year],
-                    ['max_quota_days' => 7.00, 'used_quota_days' => 0.00, 'pending_quota_days' => 0.00]
-                );
-                $casualTracker->pending_quota_days += $deductedDays;
-                $postings[] = RequestBalancePostings::save($casualTracker);
+            $leaveReq->balance_policy_id = $preview['balance_policy_id'] ?? null;
+            $leaveReq->policy_exceptions = $preview['warnings'] ?? [];
+            $policy = $leaveReq->balance_policy_id ? BalancePolicy::where('company_id', $employee->company_id)->findOrFail($leaveReq->balance_policy_id) : null;
+            if ($policy && ($leaveType->special_event_key || $leaveType->accountingCode() === 'SICK')) {
+                abort_unless($request->filled('evidence_reference'), 422, 'An HR-reviewable private evidence reference is required.');
+                // R11 normalizes only special-event evidence, where it is the duplicate-prevention identity. Sick-leave evidence is a
+                // private reference with no identity role and is stored exactly as entered.
+                $leaveReq->evidence_reference = $leaveType->special_event_key ? BalanceAccountingService::normalizeEvidence($request->input('evidence_reference')) : $request->input('evidence_reference');
+                abort_if($leaveReq->evidence_reference === null, 422, 'The evidence reference must contain letters or numbers.');
+                if ($leaveType->special_event_key) {
+                    abort_unless($request->filled('special_event_date'), 422, 'The event date is required.');
+                    $leaveReq->special_event_date = $request->input('special_event_date');
+                    if ($leaveType->special_event_key === 'child_birth') {
+                        abort_unless(in_array($request->input('special_event_date'), [$startDate->toDateString(), $startDate->copy()->subDay()->toDateString()], true), 422, 'Birth evidence must support the absence date or preceding night.');
+                    }
+                }
             }
 
-            // Reserve pending Annual Leave
-            if ($leaveType->accountingCode() === 'ANNUAL' || $leaveType->accountingCode() === 'CASUAL' || $leaveType->deducts_from_annual_balance) {
-                $annualAllocation = LeaveAllocation::where('employee_id', $employee->id)
-                    ->where('year', $year)
-                    ->whereHas('leaveType', fn ($q) => $q->accountingCategory('ANNUAL'))
-                    ->lockForUpdate()->first();
+            // R11/D13: a second independently evidenced event on the same day is allowed, but never silently: HR gets one
+            // review item naming the request so the distinct evidence is confirmed before the grant is settled.
+            if ($leaveType->special_event_key && $leaveReq->special_event_date) {
+                $sameDay = LeaveRequest::where('company_id', $employee->company_id)->where('employee_id', $employee->id)->where('leave_type_id', $leaveType->id)
+                    ->where('id', '!=', $leaveReq->id)->where('special_event_date', $leaveReq->special_event_date)->whereIn('status', ['pending', 'approved'])->exists();
+                if ($sameDay) {
+                    BalanceReviewItem::raise($employee->company_id, 'special_event_same_day_review', "special-event-day:{$leaveReq->id}",
+                        ['leave_request_id' => $leaveReq->id, 'employee_id' => $employee->id, 'leave_type_id' => $leaveType->id,
+                            'special_event_date' => substr((string) $leaveReq->special_event_date, 0, 10), 'evidence_reference' => $leaveReq->evidence_reference], $employee->id);
+                }
+            }
+            $postings = [];
+            // D12: one request, reserved atomically in every calendar year it touches. The split is stored so approval and release use it exactly.
+            $byYear = $preview['by_year'] ?? [$year => (string) $deductedDays];
+            $leaveReq->deducted_days_by_year = $byYear;
+            foreach ($byYear as $periodYear => $periodDays) {
+                $periodDays = (string) $periodDays;
+                // Reserve pending Casual quota
+                if ($leaveType->accountingCode() === 'CASUAL') {
+                    $periodPolicy = $periodYear === $year ? $policy : (app(BalancePolicyService::class)->resolve($employee->company_id, "$periodYear-01-01") ?? $policy);
+                    $casualTracker = CasualLeaveTracker::lockForUpdate()->firstOrCreate(
+                        ['company_id' => $employee->company_id, 'employee_id' => $employee->id, 'year' => $periodYear],
+                        ['max_quota_days' => $periodPolicy?->rules['casual_cap_days'] ?? 7.00, 'used_quota_days' => 0.00, 'pending_quota_days' => 0.00]
+                    );
+                    $casualTracker->pending_quota_days = bcadd((string) $casualTracker->pending_quota_days, $periodDays, 12);
+                    $postings[] = RequestBalancePostings::save($casualTracker);
+                }
 
-                if ($annualAllocation) {
-                    $annualAllocation->pending_days += $deductedDays;
-                    $postings[] = RequestBalancePostings::save($annualAllocation);
+                // Reserve pending Annual Leave
+                if (! ($policy && $leaveType->special_event_key) && ($leaveType->accountingCode() === 'ANNUAL' || $leaveType->accountingCode() === 'CASUAL' || $leaveType->deducts_from_annual_balance)) {
+                    $annualAllocation = LeaveAllocation::where('employee_id', $employee->id)
+                        ->where('year', $periodYear)
+                        ->whereHas('leaveType', fn ($q) => $q->accountingCategory('ANNUAL'))
+                        ->lockForUpdate()->first();
+
+                    if (! $annualAllocation && $policy) {
+                        $annualAllocation = $accounting->allocation($employee, $periodYear);
+                        $annualAllocation = LeaveAllocation::whereKey($annualAllocation->id)->lockForUpdate()->firstOrFail();
+                    }
+
+                    if ($annualAllocation) {
+                        $annualAllocation->pending_days = bcadd((string) $annualAllocation->pending_days, $periodDays, 12);
+                        $postings[] = RequestBalancePostings::save($annualAllocation);
+                    }
                 }
             }
 
             $leaveReq->balance_postings = $postings;
             $leaveReq->save();
+            RequestBalancePostings::record($leaveReq, 'request_reserved');
 
             // Generate the approval workflow from the tenant's configured route, or the previous routing when
             // the tenant has configured none for leave.
@@ -331,10 +388,15 @@ class LeaveRequestController extends Controller
         $this->authorize($exceptional ? 'intervene' : 'actionStep', $leaveRequest);
         $workflow = $leaveRequest->workflow;
         $step = $workflow?->currentStep();
+        // UAT-21: a step-less decision is ambiguous only once the caller has already decided on this request, and a
+        // decision naming a step that is no longer current is a different refusal. Both carry a stable code so the
+        // Approval Center can say what happened instead of the generic "the request changed".
         if (! $request->filled('step_id') && $workflow?->steps()->where('actioned_by_user_id', $request->user()->id)->exists()) {
-            abort(409, 'Select the current approval step.');
+            abort(response()->json(['message' => 'Select the current approval step.', 'code' => 'step_selection_required'], 409));
         }
-        abort_unless($step && (! $request->filled('step_id') || $request->integer('step_id') === $step->id), 409);
+        if (! $step || ($request->filled('step_id') && $request->integer('step_id') !== $step->id)) {
+            abort(response()->json(['message' => 'This step is no longer current.', 'code' => 'step_not_current'], 409));
+        }
         $reason = $decision === 'rejected' ? $request->input('rejection_reason') ?? $request->input('comments') : $request->input('comments');
         $this->transitionService->decide($step, $request->user(), $decision, $reason, $exceptional);
     }

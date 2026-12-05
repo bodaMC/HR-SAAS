@@ -30,6 +30,11 @@ beforeEach(function () {
     $this->owner = User::factory()->create(['role' => UserRole::Owner]);
     $this->ownerToken = $this->owner->createToken('test')->plainTextToken;
 
+    // Owner decision (5 Dec 2026): `balances.manage` is the authoritative permission for compensatory conversion, so the
+    // acting administrator in these cases is an HR Administrator, which holds it. The legacy Owner account does not.
+    $this->hr = User::factory()->hr()->create();
+    $this->hrToken = $this->hr->createToken('test')->plainTextToken;
+
     $this->employee = Employee::factory()->create([
         'hire_date' => now()->subYears(2)->toDateString(),
     ]);
@@ -86,7 +91,7 @@ test('available_hours accessor correctly subtracts used and converted hours', fu
 test('admin can accrue compensatory hours for an employee', function () {
     app(TenantContext::class)->clear();
 
-    $response = $this->withHeader('Authorization', 'Bearer '.$this->ownerToken)
+    $response = $this->withHeader('Authorization', 'Bearer '.$this->hrToken)
         ->postJson('/api/v1/compensatory-time/accrue', [
             'employee_id' => $this->employee->id,
             'hours' => 4.5,
@@ -121,7 +126,7 @@ test('employee cannot accrue their own compensatory time', function () {
 test('admin can manually convert 9 compensatory hours to 1 annual leave day', function () {
     app(TenantContext::class)->clear();
 
-    $response = $this->withHeader('Authorization', 'Bearer '.$this->ownerToken)
+    $response = $this->withHeader('Authorization', 'Bearer '.$this->hrToken)
         ->postJson('/api/v1/compensatory-time/convert', [
             'employee_id' => $this->employee->id,
             'year' => (int) date('Y'),
@@ -152,7 +157,7 @@ test('conversion fails when compensatory balance is insufficient', function () {
     ]);
     app(TenantContext::class)->clear();
 
-    $response = $this->withHeader('Authorization', 'Bearer '.$this->ownerToken)
+    $response = $this->withHeader('Authorization', 'Bearer '.$this->hrToken)
         ->postJson('/api/v1/compensatory-time/convert', [
             'employee_id' => $this->employee->id,
             'year' => (int) date('Y'),
@@ -169,4 +174,15 @@ test('compensatory conversion is NEVER automatic — only via explicit HR action
 
     $this->annualAlloc->refresh();
     expect((float) $this->annualAlloc->converted_from_compensatory_days)->toBe(0.0);
+});
+
+test('the legacy Owner account type cannot convert: balances.manage is the permission', function () {
+    // Owner decision (5 Dec 2026). The Owner account holds no RBAC permission of its own, and conversion is gated on the
+    // tenant capability, so this is a refusal rather than an implicit administrative right.
+    $response = $this->withToken($this->ownerToken)->postJson('/api/v1/compensatory-time/convert', [
+        'employee_id' => $this->employee->id,
+        'custom_hours_threshold' => 9,
+    ]);
+
+    $response->assertStatus(403);
 });

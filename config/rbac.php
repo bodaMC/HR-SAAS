@@ -17,6 +17,7 @@
 */
 return [
     'groups' => [
+        'balance_policies' => ['balances.policies.view', 'balances.policies.manage', 'balances.view', 'balances.manage', 'balances.awards.manage', 'balances.import.manage'],
         'requests' => [
             'requests.view', 'requests.approve_assigned', 'requests.resolve', 'requests.reroute',
             'requests.intervene', 'requests.correct', 'requests.submit_on_behalf', 'requests.substitute_cross_department',
@@ -139,6 +140,7 @@ return [
                 'accounts.view', 'accounts.create', 'accounts.link', 'accounts.activate', 'accounts.deactivate', 'accounts.reset_password',
                 'work_schedules.manage', 'company_settings.manage', 'approval_workflows.manage', 'audit_logs.view_operational',
                 'leave_types.manage',
+                'balances.policies.view', 'balances.policies.manage', 'balances.view', 'balances.manage', 'balances.awards.manage', 'balances.import.manage',
                 // Phase 4.1 remediation: HR sees the request queues, resolves steps nobody can act on and approves the
                 // steps assigned to it. Owner UAT permits documented corrections (including retrospective leave correction).
                 // Rerouting, exceptional decisions, submission on behalf and route configuration require explicit grants.

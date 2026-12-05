@@ -68,6 +68,7 @@ class ApprovalWorkflowGenerator
                 $projectId,
                 $routing,
                 $date,
+                $request->leave_type_id ? (int) $request->leave_type_id : null,
             );
 
             return $this->buildWorkflow($request, $stepsData, $actor);
@@ -112,7 +113,7 @@ class ApprovalWorkflowGenerator
      * @param  array{alternatives?: array<int, int>, substitute_employee_id?: int|null}  $routing
      * @return list<array{role_type: string, approver_employee_id: int|null}>
      */
-    private function configuredSteps(string $requestType, int $companyId, Employee $employee, ?int $projectId, array $routing, ?string $date): array
+    private function configuredSteps(string $requestType, int $companyId, Employee $employee, ?int $projectId, array $routing, ?string $date, ?int $leaveTypeId = null): array
     {
         $date ??= OrgService::today($companyId);
 
@@ -132,6 +133,7 @@ class ApprovalWorkflowGenerator
             substituteEmployeeId: isset($routing['substitute_employee_id']) ? (int) $routing['substitute_employee_id'] : null,
             alternatives: $routing['alternatives'] ?? [],
             date: $date,
+            leaveTypeId: $leaveTypeId,
         );
 
         $resolved = $this->resolver->resolve($route, $context);

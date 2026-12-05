@@ -10,8 +10,10 @@ use App\Http\Resources\Api\V1\LeaveAllocationResource;
 use App\Models\Employee;
 use App\Models\LeaveAllocation;
 use App\Models\LeaveType;
+use App\Organization\OrgService;
 use App\Services\Audit\AuditLogger;
 use App\Services\Leave\AnnualLeaveEntitlementCalculator;
+use App\WorkPolicies\BalancePolicyService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -60,6 +62,7 @@ class LeaveAllocationController extends Controller
     {
         $employee = Employee::findOrFail($request->integer('employee_id'));
         $year = $request->integer('year', (int) date('Y'));
+        abort_if(app(BalancePolicyService::class)->coversYear($employee->company_id, $year) || app(BalancePolicyService::class)->requiresPolicy($employee->company_id, "$year-12-31") || app(BalancePolicyService::class)->requiresPolicy($employee->company_id, OrgService::today($employee->company_id)), 409, 'Use effective balance grants and audited adjustments for Phase 4.2 allocations.');
         $shouldPersist = $request->boolean('persist', true);
 
         $calculation = $this->entitlementCalculator->calculate($employee, $year);
@@ -100,6 +103,7 @@ class LeaveAllocationController extends Controller
     public function store(StoreLeaveAllocationRequest $request): JsonResponse
     {
         $this->authorize('manage', LeaveAllocation::class);
+        abort_if(app(BalancePolicyService::class)->coversYear($request->user()->company_id, $request->integer('year')) || app(BalancePolicyService::class)->requiresPolicy($request->user()->company_id, $request->integer('year').'-12-31') || app(BalancePolicyService::class)->requiresPolicy($request->user()->company_id, OrgService::today($request->user()->company_id)), 409, 'Use a reasoned balance adjustment; absolute overwrites would erase posting history.');
 
         $allocation = LeaveAllocation::updateOrCreate(
             [

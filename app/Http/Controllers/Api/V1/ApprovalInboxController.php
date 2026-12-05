@@ -153,6 +153,8 @@ class ApprovalInboxController extends Controller
 
         $canResolve = PermissionResolver::has($user, 'requests.resolve') || PermissionResolver::has($user, 'requests.reroute');
         $canIntervene = PermissionResolver::has($user, 'requests.intervene');
+        // UAT-22: an approver sees that private evidence is attached, never the reference itself. HR holds the reference.
+        $canSeeEvidence = PermissionResolver::has($user, 'employees.view_personal_data');
 
         $out = [];
         foreach ($steps as $step) {
@@ -206,9 +208,13 @@ class ApprovalInboxController extends Controller
                         'status' => $request->status,
                         'employee' => $this->employee($request->employee),
                         'leave_type' => $request->leaveType?->name,
+                        'evidence_reference' => $canSeeEvidence || $request->employee?->user_id === $user->id ? $request->evidence_reference : null,
+                        'has_evidence' => $request->evidence_reference !== null,
+                        'special_event_date' => $request->special_event_date?->toDateString(),
                         'start_date' => $request->start_date?->format('Y-m-d'),
                         'end_date' => $request->end_date?->format('Y-m-d'),
                         'deducted_leave_days' => (float) $request->deducted_leave_days,
+                        'policy_exceptions' => $request->policy_exceptions ?? [],
                         'project' => $request->project?->name,
                         'reason' => $request->reason,
                         'rejection_reason' => $request->rejection_reason,
@@ -226,6 +232,8 @@ class ApprovalInboxController extends Controller
                         'start_time' => $request->start_time,
                         'end_time' => $request->end_time,
                         'duration_hours' => (float) $request->duration_hours,
+                        'policy_exceptions' => $request->policy_exceptions ?? [],
+                        'settlement_components' => $request->settlement_components,
                         'reason' => $request->reason,
                         'rejection_reason' => $request->rejection_reason,
                         'created_at' => $request->created_at?->toISOString(),

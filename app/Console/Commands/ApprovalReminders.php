@@ -56,6 +56,7 @@ class ApprovalReminders extends Command
         // Every saved route of the tenant (tenant default and department overrides). The route that applies to a request is
         // chosen per employee department below: an override replaces the default only for that department.
         $routes = ApprovalRoute::withoutGlobalScopes()
+            ->current()
             ->where('company_id', $company->id)
             ->get();
 

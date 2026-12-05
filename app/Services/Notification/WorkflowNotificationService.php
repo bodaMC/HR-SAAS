@@ -5,6 +5,9 @@ namespace App\Services\Notification;
 use App\Approval\ApprovalStepSource;
 use App\Models\ApprovalWorkflow;
 use App\Models\ApprovalWorkflowStep;
+use App\Models\BalanceMovement;
+use App\Models\BalancePolicy;
+use App\Models\Employee;
 use App\Models\LeaveRequest;
 use App\Models\Notification;
 use App\Models\PermissionRequest;
@@ -22,6 +25,20 @@ use Illuminate\Database\UniqueConstraintViolationException;
  */
 class WorkflowNotificationService
 {
+    public function notifyBalanceMovement(BalanceMovement $movement): void
+    {
+        $administrative = in_array($movement->kind, ['admin_reward', 'admin_deduction'], true) && BalancePolicy::where('company_id', $movement->company_id)->whereKey($movement->balance_policy_id)->first()?->rules['notify_admin_awards'] === true;
+        if (! $administrative && ! in_array($movement->kind, ['annual_grant', 'qualification_adjustment', 'annual_carryover', 'annual_carryover_adjustment', 'sick_year_end_settlement'], true)) {
+            return;
+        }
+        $employee = Employee::where('company_id', $movement->company_id)->findOrFail($movement->employee_id);
+        if ($user = $employee->user) {
+            $this->createNotification($movement->company_id, $user->id, 'balance_updated', 'Balance updated', $administrative ? 'A reviewed administrative action was recorded.' : 'An automatic entitlement or settlement was recorded.',
+                ['movement_id' => $movement->id, 'kind' => $movement->kind, 'amount' => $movement->amount, 'unit' => $movement->unit, 'year' => $movement->metadata['year'] ?? $movement->effective_date->year],
+                "balance:{$movement->id}:{$user->id}");
+        }
+    }
+
     /**
      * Notify approvers and requester on new request submission.
      */

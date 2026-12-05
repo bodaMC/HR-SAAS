@@ -4,9 +4,58 @@ namespace App\Services\Leave;
 
 use App\Models\Employee;
 use Carbon\Carbon;
+use Carbon\CarbonImmutable;
 
 class AnnualLeaveEntitlementCalculator
 {
+    /** Half-open calendar interval; sum month fractions before a single posting round. */
+    public function prorate(string $rate, string $from, string $until): string
+    {
+        $day = CarbonImmutable::parse($from)->startOfDay();
+        $end = CarbonImmutable::parse($until)->startOfDay();
+        $fraction = '0';
+        while ($day < $end) {
+            $next = min($day->startOfMonth()->addMonth(), $end);
+            $fraction = bcadd($fraction, bcdiv((string) (int) $day->diffInDays($next), (string) $day->daysInMonth, 18), 18);
+            $day = $next;
+        }
+
+        return bcround(bcdiv(bcmul($rate, $fraction, 18), '12', 18), 12);
+    }
+
+    /** Known service transitions only; qualification is an evidenced, separately effective change. */
+    public function segments(Employee $employee, int $year, array $rules, string $policyFrom, ?string $policyTo = null, ?string $qualifiedFrom = null): array
+    {
+        abort_unless($employee->hire_date, 422, 'A verified hire date is required.');
+        $hire = CarbonImmutable::parse($employee->hire_date)->startOfDay();
+        $anniversary = $hire->addYearNoOverflow();
+        // D05: a 29 February hire has its anniversary on 28 February in non-leap years (addYearNoOverflow).
+        $from = max($hire, CarbonImmutable::create($year, 1, 1), CarbonImmutable::parse($policyFrom));
+        $end = CarbonImmutable::create($year + 1, 1, 1);
+        if ($policyTo) {
+            $end = min($end, CarbonImmutable::parse($policyTo)->addDay());
+        }
+        if ($employee->termination_date) {
+            $end = min($end, CarbonImmutable::parse($employee->termination_date)->addDay());
+        }
+        $segments = [];
+        while ($from < $end) {
+            $until = $from < $anniversary ? min($anniversary, $end) : $end;
+            if ($qualifiedFrom && $from->toDateString() < $qualifiedFrom && $qualifiedFrom < $until->toDateString()) {
+                $until = CarbonImmutable::parse($qualifiedFrom);
+            }
+            $rate = (string) $rules[$from < $anniversary ? 'annual_first_year_days' : 'annual_standard_days'];
+            if ($qualifiedFrom && $from->toDateString() >= $qualifiedFrom && bccomp((string) $rules['annual_qualified_days'], $rate, 12) > 0) {
+                $rate = (string) $rules['annual_qualified_days'];
+            }
+            $segments[] = ['from' => $from->toDateString(), 'until' => $until->toDateString(), 'rate' => $rate,
+                'amount' => $this->prorate($rate, $from->toDateString(), $until->toDateString())];
+            $from = $until;
+        }
+
+        return $segments;
+    }
+
     /**
      * Statutory Entitlement Baseline Parameters (Egyptian Labor Law No. 14 of 2025).
      */

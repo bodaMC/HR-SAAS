@@ -7,6 +7,7 @@ use App\Rbac\PermissionResolver;
 use App\Rbac\Registry;
 use App\Services\Audit\AuditLogger;
 use App\Services\Audit\AuditVisibility;
+use App\Tenancy\TenantContext;
 use Carbon\Carbon;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -624,4 +625,32 @@ it('pages and searches assignments and rejects a lateness policy whose last tier
     lc_call($this, $t, 'POST', WP.'/policies/lateness', ['effective_from' => wp_d($c, 5), 'allowance_minutes' => 15, 'tiers' => [['from_minutes' => 16, 'to_minutes' => 60, 'multiplier' => '1.25']]])->assertStatus(422)->assertJsonPath('codes.tiers.0', 'tier_last_open');
     $ctx = lc_call($this, $t, 'GET', WP.'/context')->assertOk();
     expect($ctx->json('data.today'))->toBe(wp_d($c, 0))->and($ctx->json('data.db_overlap_protection'))->toBe(DB::getDriverName() === 'pgsql');
+});
+
+it('D08 keeps Ramadan windows in the company calendar as tentative until HR confirms, never as holidays, with impact review and audit', function () {
+    $w = wp_world();
+    $t = $w['mgrT'];
+    app(TenantContext::class)->set($w['c']);
+    $id = lc_call($this, $t, 'POST', WP.'/holidays', ['name' => 'Ramadan 2027', 'name_ar' => 'رمضان ١٤٤٨', 'kind' => 'ramadan', 'start_date' => '2027-02-08', 'end_date' => '2027-03-09'])->assertCreated()->json('data.id');
+    $row = collect(lc_call($this, $t, 'GET', WP.'/holidays')->assertOk()->json('data'))->firstWhere('id', $id);
+    expect($row['kind'])->toBe('ramadan')->and($row['confirmation_status'])->toBe('tentative')->and($row['confirmed_at'])->toBeNull();
+    // It is not a non-working holiday and the legacy holiday list does not return it.
+    app(TenantContext::class)->set($w['c']);
+    $e = $w['eEmp']->id;
+    lc_call($this, $t, 'POST', WP.'/schedules', wp_sched())->assertCreated();
+    expect(lc_call($this, $t, 'GET', WP."/resolve?employee_id=$e&date=2027-02-21")->json('data.is_public_holiday'))->toBeFalse();
+    expect(collect(lc_call($this, $w['saT'], 'GET', '/api/v1/holidays?year=2027')->json('data') ?? [])->pluck('name')->all())->not->toContain('Ramadan 2027');
+    // An overlapping active window is refused; an unknown kind is refused.
+    lc_call($this, $t, 'POST', WP.'/holidays', ['name' => 'Ramadan again', 'kind' => 'ramadan', 'start_date' => '2027-02-20', 'end_date' => '2027-03-20'])->assertStatus(422);
+    lc_call($this, $t, 'POST', WP.'/holidays', ['name' => 'X', 'kind' => 'festival', 'start_date' => '2027-05-01'])->assertStatus(422);
+    // A pending permission inside the window is reported, not rewritten, when HR corrects the dates after moon sighting.
+    $impact = lc_call($this, $t, 'POST', WP.'/ramadan-impact', ['id' => $id, 'start_date' => '2027-02-09', 'end_date' => '2027-03-10'])->assertOk()->json('impact');
+    expect($impact['pending_permission_requests'])->toBe(0)->and($impact['months_with_shared_quota'])->toBe(['2027-02', '2027-03']);
+    DB::table('permission_requests')->count();
+    lc_call($this, $t, 'PUT', WP."/holidays/$id", ['start_date' => '2027-02-09', 'end_date' => '2027-03-10', 'confirmation_status' => 'confirmed'])->assertOk();
+    $row = collect(lc_call($this, $t, 'GET', WP.'/holidays')->json('data'))->firstWhere('id', $id);
+    expect($row['confirmation_status'])->toBe('confirmed')->and($row['confirmed_at'])->not->toBeNull()->and($row['start_date'])->toBe('2027-02-09');
+    expect(AuditLog::where('action', 'like', 'work_policy.holiday.%')->count())->toBeGreaterThanOrEqual(2);
+    lc_call($this, $t, 'GET', WP.'/ramadan-readiness')->assertOk()->assertJsonStructure(['policy']);
+    lc_call($this, $w['viewT'], 'POST', WP.'/ramadan-impact', ['start_date' => '2027-02-09', 'end_date' => '2027-03-10'])->assertOk();
 });

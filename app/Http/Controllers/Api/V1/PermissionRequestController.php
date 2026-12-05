@@ -8,6 +8,7 @@ use App\Http\Requests\Api\V1\Permissions\ActionPermissionRequestRequest;
 use App\Http\Requests\Api\V1\Permissions\StorePermissionRequestRequest;
 use App\Http\Resources\Api\V1\PermissionMonthlyBalanceResource;
 use App\Http\Resources\Api\V1\PermissionRequestResource;
+use App\Models\Company;
 use App\Models\Employee;
 use App\Models\PermissionMonthlyBalance;
 use App\Models\PermissionRequest;
@@ -15,9 +16,11 @@ use App\Rbac\PermissionResolver;
 use App\Services\Audit\AuditLogger;
 use App\Services\Notification\WorkflowNotificationService;
 use App\Services\Permissions\PermissionAllowanceCalculator;
+use App\Services\Permissions\PermissionSettlementService;
 use App\Services\Workflow\ApprovalWorkflowGenerator;
 use App\Services\Workflow\ApprovalWorkflowTransitionService;
 use App\Services\Workflow\RequestBalancePostings;
+use App\WorkPolicies\BalancePolicyService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -138,11 +141,29 @@ class PermissionRequestController extends Controller
         $type = $request->string('type')->toString();
         $date = Carbon::parse($request->string('date'));
         $durationHours = (float) $request->input('duration_hours');
+        // R06: the counter write keeps the exact decimal the client supplied; the float is only for rule checks.
+        $durationHoursExact = bcadd((string) $request->input('duration_hours'), '0', 12);
 
         // Validate allowance and business rules using calculator
-        $this->allowanceCalculator->validatePermissionRequest($employee, $type, $date, $durationHours);
+        $hasPolicy = app(BalancePolicyService::class)->resolve($employee->company_id, $date->toDateString()) !== null;
+        if (! $hasPolicy) {
+            abort_unless(in_array($type, ['normal', 'compensatory', 'deduction'], true) && ! $request->filled('settlement_components'), 422);
+            $this->allowanceCalculator->validatePermissionRequest($employee, $type, $date, $durationHours);
+            // UAT-10 (owner decision): the source-balance restriction is one shared implementation, so it is enforced
+            // here as well as in the legacy calculator. Removing the legacy call can no longer drop the rule silently.
+            if (($blockedCode = PermissionSettlementService::sourceBalanceBlockedForRequest($employee, $request->all())) !== null) {
+                throw ValidationException::withMessages(['duration_hours' => [$blockedCode]]);
+            }
+        }
 
-        $permissionRequest = DB::transaction(function () use ($employee, $type, $date, $durationHours, $request) {
+        $permissionRequest = DB::transaction(function () use ($employee, $type, $date, $durationHours, $durationHoursExact, $request) {
+            Company::withoutGlobalScopes()->whereKey($employee->company_id)->lockForUpdate()->firstOrFail();
+            Employee::where('company_id', $employee->company_id)->whereKey($employee->id)->lockForUpdate()->firstOrFail();
+            $settlement = app(PermissionSettlementService::class);
+            $preview = $settlement->preview($employee, $request->all());
+            if ($preview && $preview['blocked']) {
+                throw ValidationException::withMessages(['duration_hours' => array_column($preview['blocked'], 'code')]);
+            }
             $permReq = PermissionRequest::create([
                 'company_id' => $employee->company_id,
                 'employee_id' => $employee->id,
@@ -155,10 +176,19 @@ class PermissionRequestController extends Controller
                 'reason' => $request->input('reason'),
                 'status' => 'pending',
             ]);
+            if ($preview) {
+                $permReq->balance_policy_id = $preview['balance_policy_id'];
+                $permReq->policy_exceptions = $preview['warnings'];
+                $permReq->duration_minutes = $preview['duration_minutes'];
+                $permReq->duration_hours = bcdiv((string) $preview['duration_minutes'], '60', 12);
+                $permReq->settlement_components = $preview['components'];
+            }
 
             $postings = [];
             // Reserve pending normal allowance if applicable
-            if ($type === 'normal') {
+            if ($preview) {
+                $postings = $settlement->postCounters($permReq, true);
+            } elseif ($type === 'normal') {
                 $balance = PermissionMonthlyBalance::lockForUpdate()->firstOrCreate(
                     [
                         'company_id' => $employee->company_id,
@@ -174,12 +204,13 @@ class PermissionRequestController extends Controller
                         'is_ramadan_affected' => false,
                     ]
                 );
-                $balance->normal_pending_hours += $durationHours;
+                $balance->normal_pending_hours = bcadd((string) $balance->normal_pending_hours, $durationHoursExact, 12);
                 $postings[] = RequestBalancePostings::save($balance);
             }
 
             $permReq->balance_postings = $postings;
             $permReq->save();
+            RequestBalancePostings::record($permReq, 'request_reserved');
 
             // Generate Workflow
             $this->workflowGenerator->generateForPermission($permReq, $request->user(), $this->routingContext($request));
@@ -248,10 +279,15 @@ class PermissionRequestController extends Controller
         $this->authorize($exceptional ? 'intervene' : 'actionStep', $permissionRequest);
         $workflow = $permissionRequest->workflow;
         $step = $workflow?->currentStep();
+        // UAT-21: a step-less decision is ambiguous only once the caller has already decided on this request, and a
+        // decision naming a step that is no longer current is a different refusal. Both carry a stable code so the
+        // Approval Center can say what happened instead of the generic "the request changed".
         if (! $request->filled('step_id') && $workflow?->steps()->where('actioned_by_user_id', $request->user()->id)->exists()) {
-            abort(409, 'Select the current approval step.');
+            abort(response()->json(['message' => 'Select the current approval step.', 'code' => 'step_selection_required'], 409));
         }
-        abort_unless($step && (! $request->filled('step_id') || $request->integer('step_id') === $step->id), 409);
+        if (! $step || ($request->filled('step_id') && $request->integer('step_id') !== $step->id)) {
+            abort(response()->json(['message' => 'This step is no longer current.', 'code' => 'step_not_current'], 409));
+        }
         $reason = $decision === 'rejected' ? $request->input('rejection_reason') ?? $request->input('comments') : $request->input('comments');
         $this->transitionService->decide($step, $request->user(), $decision, $reason, $exceptional);
     }

@@ -58,7 +58,9 @@ test('independent postgres connections serialize competing lifecycle actions', f
                 $service->cancel($contested, $reviewer, 'Documented concurrent administrative cancellation');
                 $this->fail('The competing cancellation crossed the decision lock.');
             } catch (QueryException $e) {
-                expect($e->getCode())->toBe('55P03');
+                // R4: the refusal is a PostgreSQL lock_not_available (55P03). Any other driver error is reported with its
+                // own class and message so a failure in another environment is diagnosable instead of mysterious.
+                expect($e->getCode())->toBe('55P03', 'Competing write was refused with '.get_class($e).' code '.$e->getCode().': '.$e->getMessage());
             }
         } finally {
             DB::setDefaultConnection($primary);

@@ -22,7 +22,7 @@ class CompanyHolidayController extends Controller
 
     public function index(Request $request): AnonymousResourceCollection
     {
-        $query = CompanyHoliday::query();
+        $query = CompanyHoliday::query()->where('kind', 'holiday');
 
         if ($request->filled('year')) {
             $query->where('year', $request->integer('year'));

@@ -29,6 +29,8 @@ final class ApprovalRouteContext
         public readonly ?int $substituteEmployeeId = null,
         public readonly array $alternatives = [],
         public readonly ?string $date = null,
+        /** UAT-17: the leave type of the submission, so the route can skip a step that this type does not need. */
+        public readonly ?int $leaveTypeId = null,
     ) {}
 
     /** The date the route is evaluated for: the request's own date where it has one. */

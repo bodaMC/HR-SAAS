@@ -35,6 +35,7 @@ class LeaveAllocationResource extends JsonResource
             'used_days' => (float) $this->used_days,
             'pending_days' => (float) $this->pending_days,
             'remaining_days' => (float) $this->remaining_days,
+            'remaining_days_exact' => $this->remainingExact(),
             'created_at' => $this->created_at?->toISOString(),
             'updated_at' => $this->updated_at?->toISOString(),
         ];

@@ -122,6 +122,16 @@ class WorkPolicyController extends Controller
         return response()->json(['data' => ['id' => $this->svc->saveHoliday($r->user(), $id, $this->body($r))]]);
     }
 
+    public function ramadanReadiness(Request $r): JsonResponse
+    {
+        return response()->json($this->svc->ramadanReadiness($r->user()));
+    }
+
+    public function ramadanImpact(Request $r): JsonResponse
+    {
+        return response()->json($this->svc->ramadanImpact($r->user(), $this->body($r)));
+    }
+
     public function employees(Request $r): JsonResponse
     {
         return response()->json($this->svc->employeeOptions($r->user(), (string) $r->query('q', '')));

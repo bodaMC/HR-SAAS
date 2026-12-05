@@ -54,7 +54,8 @@ class ApprovalRouteController extends Controller
         $user = $request->user();
         abort_unless(PermissionResolver::has($user, 'approval_routes.view') || PermissionResolver::has($user, 'approval_routes.manage'), 403);
 
-        $all = collect($this->routes->all((int) $user->company_id));
+        $allRoutes = collect($this->routes->all((int) $user->company_id));
+        $all = $allRoutes->whereNull('retired_at');
         $configured = $all->whereNull('department_id')->keyBy('request_type');
         $canManage = PermissionResolver::has($user, 'approval_routes.manage');
 
@@ -66,6 +67,7 @@ class ApprovalRouteController extends Controller
                 'configured' => $configured->has($type),
             ], ApprovalRequestType::ALL),
             'routes' => $all->values()->all(),
+            'archived_routes' => $allRoutes->whereNotNull('retired_at')->values()->all(),
             'modes' => ApprovalRoutingMode::ALL,
             'departments' => $canManage ? $this->departments((int) $user->company_id) : [],
             'sources' => ApprovalStepSource::ALL,
@@ -75,6 +77,11 @@ class ApprovalRouteController extends Controller
             'positions' => $canManage ? $this->positions((int) $user->company_id) : [],
             'employees' => $canManage ? $this->employees((int) $user->company_id) : [],
         ]);
+    }
+
+    public function retire(Request $request, int $id): JsonResponse
+    {
+        return response()->json(['data' => $this->routes->retire($request->user(), $id, $request->all())]);
     }
 
     /**
@@ -224,6 +231,7 @@ class ApprovalRouteController extends Controller
             (string) $request->input('source', 'manual'),
             $request->filled('department_id') ? (int) $request->input('department_id') : null,
             $request->filled('classification') ? (string) $request->input('classification') : null,
+            $request->has('substitute_exempt_leave_type_ids') ? array_map('intval', (array) $request->input('substitute_exempt_leave_type_ids')) : null,
         );
 
         return response()->json(['route' => $saved]);
@@ -242,6 +250,7 @@ class ApprovalRouteController extends Controller
             'employee_id' => ['nullable', 'integer'],
             'project_id' => ['nullable', 'integer', Rule::exists('projects', 'id')->where('company_id', $user->company_id)],
             'substitute_employee_id' => ['nullable', 'integer'],
+            'leave_type_id' => ['nullable', 'integer'],
             'date' => ['nullable', 'date'],
         ]);
 
@@ -284,6 +293,7 @@ class ApprovalRouteController extends Controller
             projectId: $projectId,
             substituteEmployeeId: $substituteId,
             date: $date,
+            leaveTypeId: isset($data['leave_type_id']) ? (int) $data['leave_type_id'] : null,
         );
         $resolved = $this->resolver->resolve($route, $context);
         $governance = RouteGovernance::issue($requestType, $resolved, $context, $this->projectRouting);

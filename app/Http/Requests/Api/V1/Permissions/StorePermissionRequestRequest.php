@@ -35,7 +35,12 @@ class StorePermissionRequestRequest extends FormRequest
                     ->where('company_id', $tenantId)
                     ->whereNull('deleted_at'),
             ],
-            'type' => ['required', 'string', Rule::in(['normal', 'deduction', 'compensatory'])],
+            'type' => ['required', 'string', Rule::in(['normal', 'deduction', 'compensatory', 'overtime', 'mixed'])],
+            'duration_minutes' => ['nullable', 'integer', 'min:1', 'max:1439'],
+            'settlement_components' => ['nullable', 'array', 'min:1', 'max:4'],
+            'settlement_components.*' => ['array:source,minutes'],
+            'settlement_components.*.source' => ['required', 'distinct', 'in:regular,compensatory,overtime,deduction'],
+            'settlement_components.*.minutes' => ['required', 'integer', 'min:1', 'max:1439'],
             'date' => ['required', 'date'],
             'start_time' => ['required', 'date_format:H:i:s'],
             'end_time' => ['required', 'date_format:H:i:s', 'after:start_time'],

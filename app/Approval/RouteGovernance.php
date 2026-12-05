@@ -83,7 +83,9 @@ final class RouteGovernance
         }
         $steps = $resolved['steps'];
 
-        if ($requestType === ApprovalRequestType::LEAVE && ($steps[0]['source'] ?? null) !== ApprovalStepSource::SUBSTITUTE) {
+        $substituteExempt = $requestType === ApprovalRequestType::LEAVE
+            && in_array($context->leaveTypeId, app(ApprovalRouteResolver::class)->substituteExemptLeaveTypeIds($context->companyId), true);
+        if ($requestType === ApprovalRequestType::LEAVE && ! $substituteExempt && ($steps[0]['source'] ?? null) !== ApprovalStepSource::SUBSTITUTE) {
             return self::SUBSTITUTE_REQUIRED;
         }
 

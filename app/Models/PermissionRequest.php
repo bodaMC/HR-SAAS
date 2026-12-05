@@ -37,11 +37,14 @@ class PermissionRequest extends Model
     {
         return [
             'balance_postings' => 'array',
+            'settlement_components' => 'array',
+            'duration_minutes' => 'integer',
+            'policy_exceptions' => 'array',
             'date' => 'date',
-            'duration_hours' => 'decimal:2',
+            'duration_hours' => 'decimal:12',
             'is_late_submission' => 'boolean',
             'overtime_factor' => 'decimal:2',
-            'salary_deduction_hours' => 'decimal:2',
+            'salary_deduction_hours' => 'decimal:12',
             'is_implicit_approval' => 'boolean',
             'final_actioned_at' => 'datetime',
         ];

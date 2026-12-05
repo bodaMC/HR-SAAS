@@ -19,6 +19,8 @@ class StoreLeaveRequestRequest extends FormRequest
 
         return [
             'executive_leave_recording' => ['sometimes', 'boolean'],
+            'special_event_date' => ['nullable', 'date_format:Y-m-d'],
+            'evidence_reference' => ['nullable', 'string', 'min:3', 'max:200', 'regex:/^[\p{L}\p{N} ._\/-]+$/u'],
             'employee_id' => [
                 'nullable',
                 'integer',

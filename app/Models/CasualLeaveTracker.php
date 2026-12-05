@@ -24,9 +24,9 @@ class CasualLeaveTracker extends Model
     {
         return [
             'year' => 'integer',
-            'max_quota_days' => 'decimal:2',
-            'used_quota_days' => 'decimal:2',
-            'pending_quota_days' => 'decimal:2',
+            'max_quota_days' => 'decimal:12',
+            'used_quota_days' => 'decimal:12',
+            'pending_quota_days' => 'decimal:12',
         ];
     }
 

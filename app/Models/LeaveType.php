@@ -17,6 +17,7 @@ class LeaveType extends Model
 
     protected $fillable = [
         'accounting_category',
+        'special_event_key',
         'name',
         'code',
         'description',

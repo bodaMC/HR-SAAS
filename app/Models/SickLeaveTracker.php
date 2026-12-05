@@ -25,10 +25,10 @@ class SickLeaveTracker extends Model
     {
         return [
             'year' => 'integer',
-            'policy_threshold_days' => 'decimal:2',
-            'used_sick_days' => 'decimal:2',
-            'excess_sick_days' => 'decimal:2',
-            'total_penalty_deduction_days' => 'decimal:2',
+            'policy_threshold_days' => 'decimal:12',
+            'used_sick_days' => 'decimal:12',
+            'excess_sick_days' => 'decimal:12',
+            'total_penalty_deduction_days' => 'decimal:12',
         ];
     }
 

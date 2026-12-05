@@ -20,6 +20,8 @@ class LeaveTypeResource extends JsonResource
             'code' => $this->code,
             'accounting_category' => $this->accounting_category,
             'effective_accounting_category' => $this->accountingCode(),
+            'special_event_key' => $this->special_event_key,
+            'requires_medical_certificate' => (bool) $this->requires_medical_certificate,
             'description' => $this->description,
             'unit' => $this->unit,
             'requires_approval' => $this->requires_approval,

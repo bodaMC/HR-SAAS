@@ -30,13 +30,13 @@ class LeaveAllocation extends Model
     {
         return [
             'year' => 'integer',
-            'statutory_entitlement_days' => 'decimal:2',
+            'statutory_entitlement_days' => 'decimal:12',
             'pro_rata_factor' => 'decimal:4',
-            'allocated_days' => 'decimal:2',
-            'carried_over_days' => 'decimal:2',
-            'converted_from_compensatory_days' => 'decimal:2',
-            'used_days' => 'decimal:2',
-            'pending_days' => 'decimal:2',
+            'allocated_days' => 'decimal:12',
+            'carried_over_days' => 'decimal:12',
+            'converted_from_compensatory_days' => 'decimal:12',
+            'used_days' => 'decimal:12',
+            'pending_days' => 'decimal:12',
         ];
     }
 
@@ -69,9 +69,13 @@ class LeaveAllocation extends Model
      */
     public function getRemainingDaysAttribute(): float
     {
-        $total = (float) $this->allocated_days + (float) $this->carried_over_days + (float) $this->converted_from_compensatory_days;
-        $deducted = (float) $this->used_days + (float) $this->pending_days;
+        return (float) bcround($this->remainingExact(), 2);
+    }
 
-        return max(0.0, round($total - $deducted, 2));
+    public function remainingExact(bool $includePending = true): string
+    {
+        $total = bcadd(bcadd($this->allocated_days, $this->carried_over_days, 12), $this->converted_from_compensatory_days, 12);
+
+        return bcsub(bcsub($total, $this->used_days, 12), $includePending ? $this->pending_days : '0', 12);
     }
 }

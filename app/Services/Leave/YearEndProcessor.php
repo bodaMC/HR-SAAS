@@ -5,10 +5,13 @@ namespace App\Services\Leave;
 use App\Enums\EmploymentStatus;
 use App\Models\CasualLeaveTracker;
 use App\Models\Company;
+use App\Models\Employee;
 use App\Models\LeaveAllocation;
 use App\Models\LeaveType;
 use App\Models\SickLeaveTracker;
+use App\Organization\OrgService;
 use App\Services\Audit\AuditLogger;
+use App\WorkPolicies\BalancePolicyService;
 use Illuminate\Support\Facades\DB;
 
 class YearEndProcessor
@@ -42,6 +45,17 @@ class YearEndProcessor
 
         foreach ($activeEmployees as $employee) {
             DB::transaction(function () use ($company, $employee, $year, $annualType, &$processedEmployees) {
+                Company::withoutGlobalScopes()->whereKey($company->id)->lockForUpdate()->firstOrFail();
+                Employee::where('company_id', $company->id)->whereKey($employee->id)->lockForUpdate()->firstOrFail();
+                if (app(BalancePolicyService::class)->resolve($company->id, ($year + 1).'-01-01')) {
+                    $accounting = app(BalanceAccountingService::class);
+                    $accounting->carryover($employee, $year);
+                    $accounting->grantDue($employee, ($year + 1).'-01-01');
+                    $processedEmployees++;
+
+                    return;
+                }
+                abort_if(app(BalancePolicyService::class)->requiresPolicy($company->id, ($year + 1).'-01-01') || app(BalancePolicyService::class)->requiresPolicy($company->id, OrgService::today($company->id)), 409, 'Resolve effective policy coverage before rollover; do not fall back to legacy grants.');
                 // 1. Calculate remaining unused Annual Leave from year Y
                 $currentAnnualAllocation = LeaveAllocation::where('employee_id', $employee->id)
                     ->where('leave_type_id', $annualType->id)

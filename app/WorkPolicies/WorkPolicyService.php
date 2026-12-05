@@ -2,6 +2,7 @@
 
 namespace App\WorkPolicies;
 
+use App\Models\BalanceReviewItem;
 use App\Models\Company;
 use App\Models\CompanyHoliday;
 use App\Models\EmployeeOvertimeMultiplier;
@@ -17,8 +18,10 @@ use App\Organization\OrgService;
 use App\Rbac\PermissionResolver;
 use App\Rbac\RbacDenied;
 use App\Services\Audit\AuditLogger;
+use App\Services\Permissions\RamadanCalendarService;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -778,7 +781,31 @@ class WorkPolicyService
         $this->readable($actor);
 
         return ['data' => DB::table('company_holidays')->where('company_id', $actor->company_id)->whereNull('deleted_at')->orderBy('start_date')->get()
-            ->map(fn ($h) => ['id' => $h->id, 'name' => $h->name, 'name_ar' => $h->name_ar, 'start_date' => substr((string) $h->start_date, 0, 10), 'end_date' => substr((string) $h->end_date, 0, 10), 'is_active' => (bool) $h->is_active])->all()];
+            ->map(fn ($h) => ['id' => $h->id, 'name' => $h->name, 'name_ar' => $h->name_ar, 'start_date' => substr((string) $h->start_date, 0, 10), 'end_date' => substr((string) $h->end_date, 0, 10), 'is_active' => (bool) $h->is_active, 'kind' => $h->kind, 'confirmation_status' => $h->confirmation_status, 'confirmed_at' => $h->confirmed_at])->all()];
+    }
+
+    /** D08: calendar readiness for the current and next year, and a preview of what a Ramadan date change would touch. */
+    public function ramadanReadiness(User $actor): array
+    {
+        $this->readable($actor);
+        $today = self::today($actor->company_id);
+        $rules = app(BalancePolicyService::class)->resolve($actor->company_id, $today)?->rules;
+        $svc = app(RamadanCalendarService::class);
+        $year = (int) substr($today, 0, 4);
+        if (! $rules) {
+            return ['policy' => false, 'years' => []];
+        }
+
+        return ['policy' => true, 'mode' => $rules['ramadan_mode'], 'years' => [$year => $svc->yearStatus($actor->company_id, $rules, $year), $year + 1 => $svc->yearStatus($actor->company_id, $rules, $year + 1)], 'windows' => $svc->windows($actor->company_id, $rules)];
+    }
+
+    public function ramadanImpact(User $actor, array $d): array
+    {
+        $this->readable($actor);
+        $old = isset($d['id']) ? DB::table('company_holidays')->where('company_id', $actor->company_id)->where('kind', 'ramadan')->where('id', $d['id'])->first() : null;
+        $new = isset($d['start_date'], $d['end_date']) ? ['from' => $this->date($d, 'start_date'), 'to' => $this->date($d, 'end_date')] : null;
+
+        return ['impact' => app(RamadanCalendarService::class)->impact($actor->company_id, $old ? ['from' => substr((string) $old->start_date, 0, 10), 'to' => substr((string) $old->end_date, 0, 10)] : null, $new)];
     }
 
     public function saveHoliday(User $actor, ?int $id, array $d): int
@@ -786,11 +813,14 @@ class WorkPolicyService
         return DB::transaction(function () use ($actor, $id, $d) {
             $actor = $this->begin($actor, 'work_policies.manage');
             $c = $actor->company_id;
+            // R05/D08: a calendar change and a permission approval take the same tenant lock, so a request cannot finalize
+            // against a calendar that is being corrected underneath it.
+            DB::table('companies')->where('id', $c)->lockForUpdate()->first();
             $old = $id ? DB::table('company_holidays')->where('company_id', $c)->where('id', $id)->whereNull('deleted_at')->lockForUpdate()->first() : null;
             if ($id && ! $old) {
                 throw self::deny(404, 'not_found');
             }
-            $cur = $old ? ['name' => $old->name, 'name_ar' => $old->name_ar, 'start_date' => substr((string) $old->start_date, 0, 10), 'end_date' => substr((string) $old->end_date, 0, 10), 'is_active' => (bool) $old->is_active] : [];
+            $cur = $old ? ['name' => $old->name, 'name_ar' => $old->name_ar, 'start_date' => substr((string) $old->start_date, 0, 10), 'end_date' => substr((string) $old->end_date, 0, 10), 'is_active' => (bool) $old->is_active, 'kind' => $old->kind, 'confirmation_status' => $old->confirmation_status] : [];
             $m = $d + $cur;
             $name = trim((string) ($m['name'] ?? ''));
             if ($name === '' || mb_strlen($name) > 255) {
@@ -802,7 +832,16 @@ class WorkPolicyService
             }
             $start = $this->date($m, 'start_date');
             $end = $this->date($m, 'end_date', false) ?? $start;
-            if ($old && $cur['start_date'] <= self::today($c)) {
+            $kind = $old ? $old->kind : ($m['kind'] ?? 'holiday');
+            if (! in_array($kind, ['holiday', 'ramadan'], true) || ($old && isset($d['kind']) && $d['kind'] !== $old->kind)) {
+                $this->fail('kind', 'invalid');
+            }
+            // D08: a new Ramadan entry is tentative unless HR explicitly confirms it. Dates are never presented as confirmed on their own.
+            $status = $kind === 'ramadan' ? ($m['confirmation_status'] ?? 'tentative') : 'confirmed';
+            if (! in_array($status, ['tentative', 'confirmed'], true)) {
+                $this->fail('confirmation_status', 'invalid');
+            }
+            if ($kind === 'holiday' && $old && $cur['start_date'] <= self::today($c)) {
                 // A holiday that has started is part of past results (leave days, future attendance checks). Its dates and active state are fixed; only the names can change.
                 if ($start !== $cur['start_date'] || $end !== $cur['end_date']) {
                     $this->fail('start_date', 'holiday_started');
@@ -817,14 +856,41 @@ class WorkPolicyService
             if (DB::table('company_holidays')->where('company_id', $c)->where('name', $name)->where('start_date', $start)->when($id, fn ($q) => $q->where('id', '!=', $id))->exists()) {
                 $this->fail('name', 'holiday_exists');
             }
+            if ($kind === 'ramadan') {
+                if (Carbon::parse($start)->diffInDays(Carbon::parse($end)) + 1 > 31) {
+                    $this->fail('end_date', 'dates_order');
+                }
+                if (DB::table('company_holidays')->where('company_id', $c)->where('kind', 'ramadan')->where('is_active', true)->whereNull('deleted_at')->when($id, fn ($q) => $q->where('id', '!=', $id))->where('start_date', '<=', $end)->where('end_date', '>=', $start)->exists() && $this->bool($m, 'is_active', true)) {
+                    $this->fail('start_date', 'holiday_exists');
+                }
+            }
             $row = ['name' => $name, 'name_ar' => $nameAr === '' ? null : $nameAr, 'start_date' => $start, 'end_date' => $end, 'days_count' => (int) Carbon::parse($start)->diffInDays(Carbon::parse($end)) + 1, 'year' => (int) substr($start, 0, 4),
-                'is_active' => $this->bool($m, 'is_active', true), 'updated_at' => now()];
+                'is_active' => $this->bool($m, 'is_active', true), 'updated_at' => now(), 'kind' => $kind, 'confirmation_status' => $status];
+            if ($status === 'confirmed' && (! $old || $old->confirmation_status !== 'confirmed') && $kind === 'ramadan') {
+                $row += ['confirmed_at' => now(), 'confirmed_by' => $actor->id];
+            }
             if ($old) {
                 DB::table('company_holidays')->where('id', $id)->update($row);
             } else {
                 $id = DB::table('company_holidays')->insertGetId($row + ['uuid' => (string) Str::uuid(), 'company_id' => $c, 'created_at' => now()]);
             }
-            $this->audited($old ? 'work_policy.holiday.updated' : 'work_policy.holiday.created', CompanyHoliday::withoutGlobalScopes()->findOrFail($id), $old ? $cur : null, ['name' => $name, 'start_date' => $start, 'end_date' => $end, 'is_active' => $row['is_active']], $actor);
+            $this->audited($old ? 'work_policy.holiday.updated' : 'work_policy.holiday.created', CompanyHoliday::withoutGlobalScopes()->findOrFail($id), $old ? $cur : null, ['name' => $name, 'start_date' => $start, 'end_date' => $end, 'is_active' => $row['is_active'], 'kind' => $kind, 'confirmation_status' => $status], $actor);
+            if ($kind === 'ramadan') {
+                // Prior approvals and settlements are never rewritten. The change is reviewed and recorded for HR.
+                $ramadan = app(RamadanCalendarService::class);
+                $oldSpan = $old && $cur['is_active'] ? ['from' => $cur['start_date'], 'to' => $cur['end_date']] : null;
+                $newSpan = $row['is_active'] ? ['from' => $start, 'to' => $end] : null;
+                $impact = $ramadan->impact($c, $oldSpan, $newSpan);
+                if ($impact['pending_permission_requests'] + $impact['approved_permission_requests'] > 0) {
+                    BalanceReviewItem::raise($c, 'ramadan_calendar_change_impact', "ramadan-change:$id:".now()->format('YmdHis'), ['holiday_id' => $id, 'impact' => $impact, 'from' => $start, 'to' => $end, 'status' => $status]);
+                }
+                // R05/D08: every pending request the correction touches gets its own item naming that request, so the hold is
+                // reviewable one request at a time. Approval revalidates against this calendar and refuses while it applies.
+                foreach ($this->affectedPendingPermissions($c, array_values(array_filter([$oldSpan, $newSpan]))) as $pending) {
+                    BalanceReviewItem::raise($c, 'ramadan_calendar_change_impact', "ramadan-request:{$pending->id}:$id",
+                        ['holiday_id' => $id, 'permission_request_id' => (int) $pending->id, 'employee_id' => (int) $pending->employee_id, 'date' => substr((string) $pending->date, 0, 10), 'from' => $start, 'to' => $end, 'status' => $status]);
+                }
+            }
 
             return $id;
         });
@@ -847,6 +913,19 @@ class WorkPolicyService
             $this->fail('date', 'date_invalid');
         }
         $c = $actor->company_id;
+        $out = $this->effectiveFor($c, $employeeId, $date);
+        if ($out['payment_basis'] !== 'hourly' && PermissionResolver::has($actor, 'work_policies.overtime_multiplier.view')) {
+            $m = DB::table('employee_overtime_multipliers')->where('company_id', $c)->where('employee_id', $employeeId)->where('effective_from', '<=', $date)->where(fn ($q) => $q->whereNull('effective_to')->orWhere('effective_to', '>=', $date))->first();
+            $out['overtime_multiplier'] = $m ? bcadd((string) $m->multiplier, '0', 3) : '1.000';
+        }
+
+        return ['data' => $out];
+    }
+
+    /** Internal accounting context; contains no salary or financial multiplier. */
+    public function effectiveFor(int $c, int $employeeId, string $date): array
+    {
+        abort_unless(DB::table('employees')->where('company_id', $c)->where('id', $employeeId)->whereNull('deleted_at')->exists(), 404);
         $on = fn (string $t, array $w = []) => DB::table($t)->where('company_id', $c)->where($w)->where('effective_from', '<=', $date)->where(fn ($q) => $q->whereNull('effective_to')->orWhere('effective_to', '>=', $date));
         // Precedence (kept simple, no engine): 1 tenant seasonal schedule, 2 ordinary individual assignment, 3 tenant default.
         // A schedule counts only if it is not cancelled and covers the date. Expired schedules keep resolving for the dates they covered.
@@ -871,15 +950,31 @@ class WorkPolicyService
             'employee_id' => $employeeId, 'date' => $date,
             'schedule' => $sch ? $this->scheduleRow($sch) + ['source' => $source] : null,
             'is_working_day' => $sch ? in_array((int) Carbon::parse($date)->dayOfWeek, json_decode($sch->working_days, true), true) : null,
-            'is_public_holiday' => DB::table('company_holidays')->where('company_id', $c)->whereNull('deleted_at')->where('is_active', true)->where('start_date', '<=', $date)->where('end_date', '>=', $date)->exists(),
+            'is_public_holiday' => DB::table('company_holidays')->where('company_id', $c)->whereNull('deleted_at')->where('kind', 'holiday')->where('is_active', true)->where('start_date', '<=', $date)->where('end_date', '>=', $date)->exists(),
             'payment_basis' => $basis ? $basis->payment_basis : 'monthly', 'hourly_eligible_start' => $hourly ? $basis->hourly_eligible_start : null,
             'lateness' => $hourly ? null : $pol('lateness'), 'overtime' => $hourly ? null : $pol('overtime'), 'midday' => $pol('midday'), 'hourly' => $hourly ? $pol('hourly') : null,
         ];
-        if (! $hourly && PermissionResolver::has($actor, 'work_policies.overtime_multiplier.view')) {
-            $m = $on('employee_overtime_multipliers', ['employee_id' => $employeeId])->first();
-            $out['overtime_multiplier'] = $m ? bcadd((string) $m->multiplier, '0', 3) : '1.000';
+
+        return $out;
+    }
+
+    /**
+     * R05: the pending permission requests a Ramadan calendar change can affect, identified by exact request so each
+     * one is held and reviewed individually rather than as an aggregate count.
+     *
+     * @param  list<array{from:string,to:string}>  $spans
+     */
+    private function affectedPendingPermissions(int $companyId, array $spans): Collection
+    {
+        if ($spans === []) {
+            return collect();
         }
 
-        return ['data' => $out];
+        return DB::table('permission_requests')->where('company_id', $companyId)->where('status', 'pending')
+            ->where(function ($q) use ($spans) {
+                foreach ($spans as $span) {
+                    $q->orWhereBetween('date', [$span['from'], $span['to']]);
+                }
+            })->orderBy('id')->get(['id', 'employee_id', 'date']);
     }
 }

@@ -18,14 +18,16 @@ class CompensatoryBalance extends Model
         'total_earned_hours',
         'used_as_permission_hours',
         'converted_to_leave_hours',
+        'pending_permission_hours',
     ];
 
     protected function casts(): array
     {
         return [
-            'total_earned_hours' => 'decimal:2',
-            'used_as_permission_hours' => 'decimal:2',
-            'converted_to_leave_hours' => 'decimal:2',
+            'total_earned_hours' => 'decimal:12',
+            'used_as_permission_hours' => 'decimal:12',
+            'converted_to_leave_hours' => 'decimal:12',
+            'pending_permission_hours' => 'decimal:12',
         ];
     }
 
@@ -50,9 +52,11 @@ class CompensatoryBalance extends Model
 
     public function getAvailableHoursAttribute(): float
     {
-        $earned = (float) $this->total_earned_hours;
-        $used = (float) $this->used_as_permission_hours + (float) $this->converted_to_leave_hours;
+        return max(0.0, (float) bcround($this->availableExact(), 2));
+    }
 
-        return max(0.0, round($earned - $used, 2));
+    public function availableExact(): string
+    {
+        return bcsub(bcsub(bcsub($this->total_earned_hours, $this->used_as_permission_hours, 12), $this->converted_to_leave_hours, 12), (string) ($this->pending_permission_hours ?? '0'), 12);
     }
 }

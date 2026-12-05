@@ -7,6 +7,7 @@ use App\Models\ApprovalRouteStep;
 use App\Models\ApprovalWorkflowStep;
 use App\Models\Department;
 use App\Models\Employee;
+use App\Models\LeaveType;
 use App\Models\OrgPosition;
 use App\Models\OrgPositionAssignment;
 use App\Models\Project;
@@ -71,6 +72,14 @@ final class ApprovalRouteResolver
 
             if (! ApprovalStepCondition::allMatch($conditions, $context)) {
                 $out['removed'][] = ['step_order' => $order, 'source' => $step->source, 'reason' => 'condition_not_met', 'conditions' => $conditions];
+
+                continue;
+            }
+
+            // UAT-17 (owner decision): casual and sick leave do not pass through the substitute step, and annual leave
+            // keeps it. The skip is a routing decision for this submission only, so no existing workflow is rewritten.
+            if ($this->substituteStepSkipped($step, $context)) {
+                $out['removed'][] = ['step_order' => $order, 'source' => $step->source, 'reason' => 'substitute_not_required_for_leave_type', 'conditions' => $conditions];
 
                 continue;
             }
@@ -144,6 +153,35 @@ final class ApprovalRouteResolver
         }
 
         return $out;
+    }
+
+    private function substituteStepSkipped(ApprovalRouteStep $step, ApprovalRouteContext $context): bool
+    {
+        if ($step->source !== ApprovalStepSource::SUBSTITUTE || $context->requestType !== ApprovalRequestType::LEAVE || $context->leaveTypeId === null) {
+            return false;
+        }
+
+        return in_array($context->leaveTypeId, $this->substituteExemptLeaveTypeIds($context->companyId), true);
+    }
+
+    /**
+     * Leave types whose submissions skip the substitute step. A saved list wins; otherwise the product default the owner
+     * approved applies: casual and sick. A type that no longer exists simply never matches.
+     *
+     * @return list<int>
+     */
+    public function substituteExemptLeaveTypeIds(int $companyId): array
+    {
+        $configured = ApprovalRoute::query()->where('company_id', $companyId)
+            ->current()->whereNull('department_id')
+            ->where('request_type', ApprovalRequestType::LEAVE)->value('substitute_exempt_leave_type_ids');
+        if (is_array($configured)) {
+            return array_values(array_map('intval', $configured));
+        }
+
+        return LeaveType::query()->where('company_id', $companyId)
+            ->where(fn ($query) => $query->accountingCategory('CASUAL')->orWhere(fn ($sick) => $sick->accountingCategory('SICK')))
+            ->pluck('id')->map(fn ($id) => (int) $id)->all();
     }
 
     /** The approver and employee id of every resolved step, in order, for the workflow snapshot. */
