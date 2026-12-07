@@ -4,8 +4,9 @@ use App\Http\Controllers\Api\V1\Access\AccessUserController;
 use App\Http\Controllers\Api\V1\Access\RoleController;
 use App\Http\Controllers\Api\V1\AccountController;
 use App\Http\Controllers\Api\V1\ApprovalInboxController;
-use App\Http\Controllers\Api\V1\ApprovalWorkflowLifecycleController;
 use App\Http\Controllers\Api\V1\ApprovalRouteController;
+use App\Http\Controllers\Api\V1\ApprovalWorkflowLifecycleController;
+use App\Http\Controllers\Api\V1\AttendanceController;
 use App\Http\Controllers\Api\V1\AuditLogController;
 use App\Http\Controllers\Api\V1\Auth\AuthController;
 use App\Http\Controllers\Api\V1\BalanceAccountingController;
@@ -51,6 +52,21 @@ Route::prefix('v1')->group(function () {
 
     // ─── Tenant-Scoped Routes ─────────────────────────────────────────────
     Route::middleware(['auth:sanctum', 'tenant'])->group(function () {
+        Route::prefix('attendance')->controller(AttendanceController::class)->group(function () {
+            Route::post('corrections/preview', 'correctionPreview')->middleware('throttle:90,1');
+            Route::post('corrections/apply', 'correctionApply')->middleware('throttle:90,1');
+            Route::get('daily', 'daily');
+            Route::get('days/{employee}', 'day')->whereNumber('employee');
+            Route::get('imports', 'imports');
+            Route::get('imports/{id}', 'history')->whereNumber('id');
+            Route::get('roster', 'roster');
+            Route::get('mappings', 'mappings');
+            Route::post('previews', 'preview')->middleware('throttle:account-admin');
+            Route::get('previews/{preview}', 'refresh')->whereUuid('preview');
+            Route::post('previews/{preview}/plan', 'plan')->whereUuid('preview');
+            Route::post('previews/{preview}/apply', 'apply')->whereUuid('preview')->middleware('throttle:account-admin');
+        });
+
         // Phase 7 — Core HR Entities
         Route::apiResource('departments', DepartmentController::class);
         Route::get('job-titles/eligible', [EligibilityController::class, 'jobTitlesFor']);

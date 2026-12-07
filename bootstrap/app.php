@@ -6,6 +6,7 @@ use Illuminate\Auth\Middleware\Authenticate;
 use Illuminate\Auth\Middleware\Authorize;
 use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
 use Illuminate\Cookie\Middleware\EncryptCookies;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -50,6 +51,16 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
+        $exceptions->dontReportWhen(fn (Throwable $e) => $e instanceof QueryException
+            && request()->is('api/v1/attendance/*'));
+        $exceptions->render(function (QueryException $e, Request $request) {
+            if ($request->is('api/v1/attendance/*')) {
+                return response()->json(['code' => 'unavailable'], 503);
+            }
+
+            return null;
+        });
+
         // A national-ID unique violation is an expected, handled outcome. Do not
         // report it: the exception's SQL bindings contain the full ID and must
         // never reach the general log.

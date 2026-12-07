@@ -2,6 +2,7 @@
 
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schedule;
 
 Artisan::command('inspire', function () {
@@ -16,3 +17,6 @@ Schedule::command('approvals:send-reminders')->hourly()->withoutOverlapping();
 
 // Only explicitly initialized balance policies opt a tenant into entitlement processing.
 Schedule::command('balances:process-due')->dailyAt('00:20')->withoutOverlapping();
+
+Schedule::call(static fn () => DB::table('attendance_previews')->where('expires_at', '<=', now()->toIso8601String())->delete())
+    ->name('attendance:purge-expired-previews')->hourly();
